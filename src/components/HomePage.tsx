@@ -1,51 +1,90 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Minus, Zap } from 'lucide-react';
-import { Product } from '../types';
+import {
+  Product,
+  CJProductPublic,
+  PublicPricingConfig,
+  SupportedCurrency,
+} from '../types';
+import { computeSellingPriceInCurrency, formatMoney, isPriceConfigured } from '../lib/currency';
 
 interface HomePageProps {
   product: Product;
-  editablePrice: number;
+  cjProduct: CJProductPublic | null;
+  selectedVariantIdx: number;
+  onSelectVariant: (idx: number) => void;
+  pricing: PublicPricingConfig;
+  currency: SupportedCurrency;
   onOrderNow: (quantity: number) => void;
   onNavigateToFeatures?: () => void;
 }
 
+interface CinematicFrame {
+  subtitle: string;
+  image: string;
+  motionClass: string;
+  objectPos: string;
+}
+
+const CINEMATIC_FRAMES: CinematicFrame[] = [
+  {
+    subtitle: 'Simultaneous charging for smartphone, smartwatch, and wireless earbuds',
+    image: '/src/assets/images/fd308_unfolded_trio_1796218535155.jpg',
+    motionClass: 'fd308-motion-0',
+    objectPos: 'object-[50%_54%]',
+  },
+  {
+    subtitle: 'Three connected magnetic charging pads with flexible bridge hinges',
+    image: '/src/assets/images/fd308_front_hardware_1796218535443.jpg',
+    motionClass: 'fd308-motion-1',
+    objectPos: 'object-[54%_52%]',
+  },
+  {
+    subtitle: '180° foldable travel profile engineered for compact portability',
+    image: '/src/assets/images/fd308_folded_travel_1796218536287.jpg',
+    motionClass: 'fd308-motion-2',
+    objectPos: 'object-[50%_52%]',
+  },
+  {
+    subtitle: 'Convertible triangular stand mode for upright viewing while charging',
+    image: '/src/assets/images/fd308_triangle_stand_1796218536883.jpg',
+    motionClass: 'fd308-motion-3',
+    objectPos: 'object-[48%_52%]',
+  },
+  {
+    subtitle: 'Designed for clean, clutter-free modern workspaces',
+    image: '/src/assets/images/fd308_lifestyle_desk_1796218537529.jpg',
+    motionClass: 'fd308-motion-4',
+    objectPos: 'object-[52%_58%]',
+  },
+];
+
 export const HomePage: React.FC<HomePageProps> = ({
-  product,
-  editablePrice,
+  cjProduct,
+  selectedVariantIdx,
+  onSelectVariant,
+  pricing,
+  currency,
   onOrderNow,
 }) => {
   const [quantity, setQuantity] = useState(1);
   const [currentScene, setCurrentScene] = useState(0);
 
-  const cinematicFrames = [
-    {
-      title: '3-in-1 Magnetic Wireless Charging Station',
-      subtitle: 'Simultaneous charging for smartphone, smartwatch, and wireless earbuds',
-      image: '/src/assets/images/auggie_station_trio_1796205961018.jpg'
-    },
-    {
-      title: '3-in-1 Magnetic Wireless Charging Station',
-      subtitle: 'Precision N52 neodymium magnetic phone stand with 15W fast Qi2 power',
-      image: '/src/assets/images/auggie_station_phone_close_1796205960784.jpg'
-    },
-    {
-      title: '3-in-1 Magnetic Wireless Charging Station',
-      subtitle: 'Dual titanium hinges and modular charging architecture',
-      image: '/src/assets/images/auggie_station_angle_1796205961298.jpg'
-    },
-    {
-      title: '3-in-1 Magnetic Wireless Charging Station',
-      subtitle: 'Designed for modern minimalist executive desks',
-      image: '/src/assets/images/auggie_station_lifestyle_1796205961124.jpg'
-    }
-  ];
-
+  // Automatic continuous scene progression without manual controls
   useEffect(() => {
     const timer = setInterval(() => {
-      setCurrentScene((prev) => (prev + 1) % cinematicFrames.length);
-    }, 6000);
+      setCurrentScene((prev) => (prev + 1) % CINEMATIC_FRAMES.length);
+    }, 5500);
     return () => clearInterval(timer);
-  }, [cinematicFrames.length]);
+  }, []);
+
+  // Preload only the next frame ahead for smooth low-RAM playback
+  useEffect(() => {
+    const nextIndex = (currentScene + 1) % CINEMATIC_FRAMES.length;
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = CINEMATIC_FRAMES[nextIndex].image;
+  }, [currentScene]);
 
   const handleDecrease = () => {
     if (quantity > 1) setQuantity(quantity - 1);
@@ -55,93 +94,144 @@ export const HomePage: React.FC<HomePageProps> = ({
     setQuantity(quantity + 1);
   };
 
-  const frame = cinematicFrames[currentScene];
+  const activeFrame = CINEMATIC_FRAMES[currentScene];
+  const priceConfigured = isPriceConfigured(pricing, currency);
+  const unitPrice = computeSellingPriceInCurrency(pricing, currency);
+  const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
 
   return (
-    <div className="relative w-full min-h-[100dvh] bg-slate-950 flex flex-col justify-between overflow-x-hidden pt-20">
-      
-      {/* Full-Screen Edge-to-Edge Cinematic Image Background with Enhanced Brightness, Clarity & Contrast */}
-      <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
-        {cinematicFrames.map((f, idx) => (
-          <div
-            key={idx}
-            className={`absolute inset-0 w-full h-full transition-opacity duration-1200 ease-in-out ${
-              currentScene === idx ? 'opacity-100 scale-100' : 'opacity-0 scale-102'
-            }`}
-          >
-            <img
-              src={f.image}
-              alt="Auggie Tech 3-in-1 Charging Station"
-              className="w-full h-full object-cover object-center filter brightness-105 contrast-110 saturate-105"
-            />
-            {/* Cinematic Gradient Overlays for High Contrast & Readability */}
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-slate-950/50"></div>
-          </div>
-        ))}
+    <section className="relative w-full min-h-[100dvh] bg-[#020617] flex flex-col justify-between overflow-hidden">
+      {/* Full-Screen Edge-to-Edge Animated FD-308 Hero Background */}
+      <div className="absolute inset-0 w-full h-full overflow-hidden z-0" aria-hidden="true">
+        {CINEMATIC_FRAMES.map((frame, idx) => {
+          const isActive = currentScene === idx;
+          const isNext = (currentScene + 1) % CINEMATIC_FRAMES.length === idx;
+          if (!isActive && !isNext && idx !== 0) {
+            return null;
+          }
+
+          return (
+            <div
+              key={frame.image}
+              className={`absolute inset-0 w-full h-full flex items-center justify-center transition-opacity duration-[1500ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
+              }`}
+              style={{ willChange: isActive ? 'opacity, transform' : 'auto' }}
+            >
+              <img
+                src={frame.image}
+                alt="Auggie Tech FD-308 3-in-1 Magnetic Foldable Wireless Charger"
+                loading={idx === 0 ? 'eager' : 'lazy'}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className={`fd308-hero-img w-full h-full object-cover ${frame.objectPos} select-none filter brightness-[1.12] contrast-[1.08] saturate-[1.05] ${
+                  isActive ? frame.motionClass : ''
+                }`}
+              />
+            </div>
+          );
+        })}
       </div>
 
-      {/* Floating Header Space with Prominent AUGGIE TECH Brand Heading */}
-      <div className="relative z-20 pt-6 px-4 sm:px-8 max-w-7xl mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="text-center sm:text-left drop-shadow-lg space-y-1">
-          <div className="inline-block px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 font-black tracking-[0.25em] text-[11px] uppercase mb-1">
-            AUGGIE TECH FLAGSHIP
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-black text-white tracking-tight leading-tight">
+      {/* Crisp Edge-Only Legibility Shading (Center Phone & Charger Stay Unobscured and Sharp) */}
+      <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden" aria-hidden="true">
+        <div className="absolute inset-x-0 top-0 h-[25%] bg-gradient-to-b from-[#020617]/75 via-[#020617]/20 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 h-[20%] bg-gradient-to-t from-[#020617]/85 via-[#020617]/22 to-transparent" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_78%_70%_at_52%_54%,transparent_54%,rgba(2,6,23,0.45)_100%)]" />
+      </div>
+
+      {/* Top-Left Product Heading Above the Full-Screen Animation */}
+      <div className="relative z-20 pt-[84px] sm:pt-[96px] lg:pt-[104px] px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full text-left pointer-events-none">
+        <div className="max-w-xl sm:max-w-2xl lg:max-w-3xl">
+          <p className="text-[11px] sm:text-xs font-bold tracking-[0.3em] text-cyan-400 uppercase mb-1.5 [text-shadow:0_2px_12px_rgba(2,6,23,0.95)]">
+            AUGGIE TECH
+          </p>
+          <h1 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-black text-white tracking-tight leading-[1.08] [text-shadow:0_3px_20px_rgba(2,6,23,0.98)]">
             3-in-1 Magnetic <span className="text-cyan-400">Wireless Charging Station</span>
           </h1>
-          <p className="text-slate-100 text-xs sm:text-sm font-medium">
-            {frame.subtitle}
+          <p
+            key={currentScene}
+            className="caption-reveal text-slate-100 text-xs sm:text-sm lg:text-base font-medium mt-2 max-w-xl min-h-[1.25rem] [text-shadow:0_2px_14px_rgba(2,6,23,0.98)]"
+          >
+            {activeFrame.subtitle}
           </p>
         </div>
       </div>
 
-      {/* Floating Bottom Purchasing Dock */}
-      <div className="relative z-20 py-6 px-4 sm:px-8 max-w-4xl mx-auto w-full">
-        <div className="bg-slate-900/95 border border-cyan-500/40 rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-5">
-          
-          {/* Price & Quantity Selector */}
-          <div className="flex flex-col sm:flex-row items-center gap-5 w-full sm:w-auto text-center sm:text-left">
+      {/* Bottom Purchasing Bar (Clean Dark Surface, Variant + Quantity Stepper + ORDER NOW) */}
+      <div className="relative z-20 pb-4 sm:pb-6 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
+        <div className="bg-[#091224]/92 border border-cyan-500/35 rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col lg:flex-row items-center justify-between gap-4 sm:gap-5">
+          {/* Price, Variant & Quantity Selector */}
+          <div className="flex flex-wrap items-center justify-between lg:justify-start gap-4 sm:gap-6 w-full lg:w-auto">
             <div>
-              <span className="text-[11px] text-slate-400 block uppercase tracking-wider font-semibold">Total Price</span>
-              <span className="text-3xl font-black text-white font-mono tracking-tight">
-                ${(editablePrice * quantity).toFixed(2)}
+              <span className="text-[11px] text-slate-400 block uppercase tracking-wider font-semibold">
+                Total Price ({currency})
+              </span>
+              <span className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums tracking-tight">
+                {priceConfigured ? formatMoney(unitPrice * quantity, pricing, currency) : 'Price Pending'}
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5 bg-slate-950 border border-cyan-500/30 rounded-2xl p-2">
+            {cjProduct && cjProduct.variants.length > 0 && (
+              <div className="flex flex-col">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1">
+                  Option {activeVariant?.inStock ? '· In Stock' : '· Out of stock'}
+                </span>
+                <select
+                  value={selectedVariantIdx}
+                  onChange={(e) => onSelectVariant(Number(e.target.value))}
+                  aria-label="Select product option"
+                  className="bg-[#020617] border border-cyan-500/30 rounded-xl px-3 py-2 text-xs font-semibold text-white focus:outline-none focus:border-cyan-400"
+                >
+                  {cjProduct.variants.map((v, idx) => (
+                    <option key={v.optionId} value={idx}>
+                      {v.variantKey}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 bg-[#020617] border border-cyan-500/30 rounded-xl p-1.5">
               <span className="text-xs text-slate-300 px-2 font-medium">Qty:</span>
               <button
+                type="button"
                 onClick={handleDecrease}
-                className="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
+                disabled={quantity <= 1}
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
                 aria-label="Decrease quantity"
               >
-                <Minus className="w-3.5 h-3.5" />
+                <Minus className="w-4 h-4" />
               </button>
-              <span className="text-white font-bold text-base px-2 font-mono">{quantity}</span>
+              <span className="text-white font-bold text-base px-2.5 font-mono tabular-nums">
+                {quantity}
+              </span>
               <button
+                type="button"
                 onClick={handleIncrease}
-                className="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
                 aria-label="Increase quantity"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Order Now Button */}
-          <div className="w-full sm:w-auto">
+          {/* Primary Order Action */}
+          <div className="w-full lg:w-auto">
             <button
+              type="button"
+              disabled={!priceConfigured}
+              title={!priceConfigured ? 'Selling price has not been set in the store admin yet.' : undefined}
               onClick={() => onOrderNow(quantity)}
-              className="w-full sm:w-auto px-10 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-slate-950 sm:text-white font-black text-base rounded-2xl shadow-2xl shadow-cyan-600/50 flex items-center justify-center gap-3 transition-all active:scale-95"
+              className="w-full lg:w-auto min-h-[48px] px-10 py-3.5 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-base rounded-xl shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2.5 transition-all active:scale-95 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Zap className="w-5 h-5 fill-current" />
-              <span>ORDER NOW</span>
+              <span>{priceConfigured ? 'ORDER NOW' : 'PRICE PENDING'}</span>
             </button>
           </div>
-
         </div>
       </div>
-
-    </div>
+    </section>
   );
 };

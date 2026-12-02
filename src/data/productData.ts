@@ -4,7 +4,6 @@ export const auggieProduct: Product = {
   id: 'auggie-3in1-station',
   name: '3-in-1 Magnetic Wireless Charging Station',
   description: 'Charge your smartphone, smartwatch, and wireless earbuds simultaneously with precision magnetic alignment and intelligent power distribution.',
-  basePrice: 79.99,
   specs: [
     { label: 'Input Power', value: '9V/2A, 12V/2.5A (USB-C Power Delivery)' },
     { label: 'Smartphone Output', value: '15W / 10W / 7.5W / 5W Max' },
