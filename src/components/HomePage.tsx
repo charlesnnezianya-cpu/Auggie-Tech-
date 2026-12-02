@@ -6,14 +6,13 @@ interface HomePageProps {
   product: Product;
   editablePrice: number;
   onOrderNow: (quantity: number) => void;
-  onNavigateToFeatures: () => void;
+  onNavigateToFeatures?: () => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
   product,
   editablePrice,
   onOrderNow,
-  onNavigateToFeatures,
 }) => {
   const [quantity, setQuantity] = useState(1);
   const [currentScene, setCurrentScene] = useState(0);
@@ -41,7 +40,6 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   ];
 
-  // Automatically transition between images without controls
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentScene((prev) => (prev + 1) % cinematicFrames.length);
@@ -60,50 +58,46 @@ export const HomePage: React.FC<HomePageProps> = ({
   const frame = cinematicFrames[currentScene];
 
   return (
-    <div className="relative w-full h-screen overflow-hidden bg-slate-950 flex flex-col justify-between">
+    <div className="relative w-full min-h-[100dvh] bg-slate-950 flex flex-col justify-between overflow-x-hidden pt-20">
       
-      {/* Full-Screen Edge-to-Edge Cinematic Image Background */}
-      <div className="absolute inset-0 w-full h-full overflow-hidden">
+      {/* Full-Screen Edge-to-Edge Cinematic Image Background with Enhanced Brightness, Clarity & Contrast */}
+      <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
         {cinematicFrames.map((f, idx) => (
           <div
             key={idx}
-            className={`absolute inset-0 w-full h-full transition-opacity duration-1000 ease-in-out ${
-              currentScene === idx ? 'opacity-100 scale-100' : 'opacity-0 scale-105 pointer-events-none'
+            className={`absolute inset-0 w-full h-full transition-opacity duration-1200 ease-in-out ${
+              currentScene === idx ? 'opacity-100 scale-100' : 'opacity-0 scale-102'
             }`}
           >
             <img
               src={f.image}
               alt="Auggie Tech 3-in-1 Charging Station"
-              className="w-full h-full object-cover object-center filter brightness-95 contrast-105"
+              className="w-full h-full object-cover object-center filter brightness-105 contrast-110 saturate-105"
             />
-            {/* Cinematic Gradient Overlays for Readability */}
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-slate-950/60"></div>
+            {/* Cinematic Gradient Overlays for High Contrast & Readability */}
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-slate-950/50"></div>
           </div>
         ))}
       </div>
 
-      {/* Floating Header Space (Navbar sits on top) */}
-      <div className="relative z-20 pt-20 px-4 sm:px-8 max-w-7xl mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="text-center sm:text-left drop-shadow-md">
+      {/* Floating Header Space with Prominent AUGGIE TECH Brand Heading */}
+      <div className="relative z-20 pt-6 px-4 sm:px-8 max-w-7xl mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="text-center sm:text-left drop-shadow-lg space-y-1">
+          <div className="inline-block px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 font-black tracking-[0.25em] text-[11px] uppercase mb-1">
+            AUGGIE TECH FLAGSHIP
+          </div>
           <h1 className="text-2xl sm:text-4xl font-black text-white tracking-tight leading-tight">
             3-in-1 Magnetic <span className="text-cyan-400">Wireless Charging Station</span>
           </h1>
-          <p className="text-slate-200 text-xs sm:text-sm font-medium mt-1">
+          <p className="text-slate-100 text-xs sm:text-sm font-medium">
             {frame.subtitle}
           </p>
         </div>
-
-        <button
-          onClick={onNavigateToFeatures}
-          className="hidden md:inline-flex items-center gap-2 px-4 py-2 rounded-xl backdrop-blur-md bg-slate-950/60 border border-cyan-500/30 text-cyan-400 hover:text-cyan-300 text-xs font-bold uppercase tracking-wider transition-all shadow-xl"
-        >
-          <span>View Specifications & Architecture →</span>
-        </button>
       </div>
 
-      {/* Floating Bottom Purchasing Dock (Quantity Selector + Order Now) */}
-      <div className="relative z-20 pb-8 px-4 sm:px-8 max-w-4xl mx-auto w-full">
-        <div className="bg-slate-950/80 backdrop-blur-2xl border border-cyan-500/40 rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-5">
+      {/* Floating Bottom Purchasing Dock */}
+      <div className="relative z-20 py-6 px-4 sm:px-8 max-w-4xl mx-auto w-full">
+        <div className="bg-slate-900/95 border border-cyan-500/40 rounded-3xl p-5 sm:p-6 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-5">
           
           {/* Price & Quantity Selector */}
           <div className="flex flex-col sm:flex-row items-center gap-5 w-full sm:w-auto text-center sm:text-left">
@@ -114,11 +108,11 @@ export const HomePage: React.FC<HomePageProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5 bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-2">
+            <div className="flex items-center gap-2.5 bg-slate-950 border border-cyan-500/30 rounded-2xl p-2">
               <span className="text-xs text-slate-300 px-2 font-medium">Qty:</span>
               <button
                 onClick={handleDecrease}
-                className="w-8 h-8 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
+                className="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
                 aria-label="Decrease quantity"
               >
                 <Minus className="w-3.5 h-3.5" />
@@ -126,7 +120,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               <span className="text-white font-bold text-base px-2 font-mono">{quantity}</span>
               <button
                 onClick={handleIncrease}
-                className="w-8 h-8 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
+                className="w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95"
                 aria-label="Increase quantity"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -145,16 +139,6 @@ export const HomePage: React.FC<HomePageProps> = ({
             </button>
           </div>
 
-        </div>
-
-        {/* Mobile Features Link */}
-        <div className="text-center mt-3 md:hidden">
-          <button
-            onClick={onNavigateToFeatures}
-            className="text-xs text-cyan-400 hover:text-cyan-300 font-bold uppercase tracking-wider underline underline-offset-4 transition-colors"
-          >
-            View Specifications & Architecture →
-          </button>
         </div>
       </div>
 
