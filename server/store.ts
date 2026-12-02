@@ -117,7 +117,7 @@ export interface PaymentTransactionRecord {
 }
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
-  baseSellingPriceUsd: null,
+  baseSellingPriceUsd: 27.5,
   defaultCurrency: 'NGN',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
@@ -126,7 +126,7 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   paymentFeePercent: 2.9,
   paymentFeeFixedUsd: 0.3,
   currencies: [
-    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: null },
+    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: 44000 },
     { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: null },
     { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.79, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },
@@ -210,6 +210,38 @@ export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
   };
 }
 
+function hasAnyConfiguredSellingPrice(config: Partial<PricingConfig>): boolean {
+  if (
+    typeof config.baseSellingPriceUsd === 'number' &&
+    Number.isFinite(config.baseSellingPriceUsd) &&
+    config.baseSellingPriceUsd > 0
+  ) {
+    return true;
+  }
+  return Boolean(
+    Array.isArray(config.currencies) &&
+      config.currencies.some(
+        (c) =>
+          typeof c.customSellingPrice === 'number' &&
+          Number.isFinite(c.customSellingPrice) &&
+          c.customSellingPrice > 0
+      )
+  );
+}
+
+function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
+  const noCustomOverrides =
+    !Array.isArray(config.currencies) ||
+    config.currencies.every(
+      (c) => c.customSellingPrice === null || c.customSellingPrice === undefined
+    );
+  return (
+    config.baseSellingPriceUsd === 79.99 &&
+    (!config.defaultCurrency || config.defaultCurrency === 'USD') &&
+    noCustomOverrides
+  );
+}
+
 export async function getPricingConfig(): Promise<PricingConfig> {
   const sb = getSupabaseAdmin();
   if (sb) {
@@ -220,13 +252,37 @@ export async function getPricingConfig(): Promise<PricingConfig> {
         .eq('key', 'pricing_config')
         .maybeSingle();
       if (!error && data?.value) {
-        return { ...DEFAULT_PRICING_CONFIG, ...(data.value as Partial<PricingConfig>) };
+        const stored = data.value as Partial<PricingConfig>;
+        if (hasAnyConfiguredSellingPrice(stored) && !isLegacyDefaultPricing(stored)) {
+          return { ...DEFAULT_PRICING_CONFIG, ...stored };
+        }
+      }
+      if (!error) {
+        // Persist initial ₦44,000 NGN store pricing in Supabase if unconfigured or legacy 79.99 default
+        const seeded = { ...DEFAULT_PRICING_CONFIG, updatedAt: new Date().toISOString() };
+        await sb.from('store_settings').upsert({
+          key: 'pricing_config',
+          value: seeded,
+          updated_at: seeded.updatedAt,
+        });
+        const state = loadLocalState();
+        state.pricing = seeded;
+        saveLocalState(state);
+        return seeded;
       }
     } catch {
       // Fallback gracefully if store_settings table hasn't been created in Supabase yet
     }
   }
-  return loadLocalState().pricing;
+  const localPricing = loadLocalState().pricing;
+  if (!hasAnyConfiguredSellingPrice(localPricing) || isLegacyDefaultPricing(localPricing)) {
+    const seeded = { ...DEFAULT_PRICING_CONFIG, updatedAt: new Date().toISOString() };
+    const state = loadLocalState();
+    state.pricing = seeded;
+    saveLocalState(state);
+    return seeded;
+  }
+  return localPricing;
 }
 
 export async function updatePricingConfig(next: Partial<PricingConfig>): Promise<PricingConfig> {

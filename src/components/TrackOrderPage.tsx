@@ -132,11 +132,11 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
           <span>Back to Homepage</span>
         </button>
 
-        <div className="mb-10">
-          <p className="text-xs font-bold tracking-[0.28em] text-cyan-400 uppercase mb-2">
+        <div className="mb-8 sm:mb-10">
+          <p className="text-[11px] sm:text-xs font-bold tracking-[0.22em] sm:tracking-[0.28em] text-cyan-400 uppercase mb-2">
             AUGGIE TECH ORDER TRACKING
           </p>
-          <h1 className="text-3xl sm:text-4xl font-black text-white tracking-tight mb-3">
+          <h1 className="text-2xl sm:text-4xl font-black text-white tracking-tight mb-3">
             Track Your Order
           </h1>
           <p className="text-slate-300 text-sm sm:text-base max-w-2xl">

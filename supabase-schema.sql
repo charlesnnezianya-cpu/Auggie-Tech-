@@ -113,3 +113,27 @@ ON public.orders
 FOR SELECT
 TO authenticated
 USING (true);
+
+-- 6. Seed Default Store Selling Price (₦44,000 NGN, editable anytime in Admin Dashboard)
+INSERT INTO public.store_settings (key, value)
+VALUES (
+  'pricing_config',
+  '{
+    "baseSellingPriceUsd": 27.5,
+    "defaultCurrency": "NGN",
+    "nigeriaShippingFeeUsd": 0,
+    "internationalShippingFeeUsd": 0,
+    "shippingPricingMode": "flat",
+    "shippingMarkupUsd": 0,
+    "paymentFeePercent": 2.9,
+    "paymentFeeFixedUsd": 0.3,
+    "currencies": [
+      { "code": "NGN", "symbol": "₦", "name": "Nigerian Naira", "exchangeRateFromUsd": 1600, "customSellingPrice": 44000 },
+      { "code": "USD", "symbol": "$", "name": "US Dollar", "exchangeRateFromUsd": 1, "customSellingPrice": null },
+      { "code": "GBP", "symbol": "£", "name": "British Pound", "exchangeRateFromUsd": 0.79, "customSellingPrice": null },
+      { "code": "EUR", "symbol": "€", "name": "Euro", "exchangeRateFromUsd": 0.92, "customSellingPrice": null },
+      { "code": "CAD", "symbol": "CA$", "name": "Canadian Dollar", "exchangeRateFromUsd": 1.39, "customSellingPrice": null }
+    ]
+  }'::jsonb
+)
+ON CONFLICT (key) DO NOTHING;

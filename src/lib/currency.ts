@@ -1,13 +1,13 @@
 import { PublicPricingConfig, SupportedCurrency } from '../types';
 
 export const DEFAULT_PUBLIC_PRICING: PublicPricingConfig = {
-  baseSellingPriceUsd: null,
+  baseSellingPriceUsd: 27.5,
   defaultCurrency: 'NGN',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
   shippingPricingMode: 'flat',
   currencies: [
-    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: null },
+    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: 44000 },
     { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: null },
     { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.79, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },

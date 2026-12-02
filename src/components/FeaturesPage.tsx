@@ -64,11 +64,11 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
         </button>
 
         {/* Header */}
-        <div className="text-center max-w-3xl mx-auto mb-12">
-          <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight mb-4">
+        <div className="text-center max-w-3xl mx-auto mb-10 sm:mb-12">
+          <h1 className="text-2xl sm:text-5xl font-black text-white tracking-tight mb-4">
             {cjProduct?.name || product.name}
           </h1>
-          <p className="text-slate-300 text-base leading-relaxed">
+          <p className="text-slate-300 text-sm sm:text-base leading-relaxed">
             {cjProduct?.description || product.description}
           </p>
 
@@ -321,8 +321,8 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
         </div>
 
         {/* Bottom Call to Action */}
-        <div className="max-w-4xl mx-auto bg-gradient-to-r from-cyan-950 via-slate-900 to-indigo-950 border border-cyan-500/40 rounded-3xl p-8 sm:p-12 text-center shadow-2xl">
-          <h2 className="text-2xl sm:text-4xl font-black text-white mb-3">
+        <div className="max-w-4xl mx-auto bg-gradient-to-r from-cyan-950 via-slate-900 to-indigo-950 border border-cyan-500/40 rounded-3xl p-6 sm:p-12 text-center shadow-2xl">
+          <h2 className="text-xl sm:text-4xl font-black text-white mb-3">
             Ready to Upgrade Your Workspace?
           </h2>
           <p className="text-slate-300 text-sm mb-6 max-w-md mx-auto">
@@ -334,7 +334,7 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
             type="button"
             disabled={!priceConfigured}
             onClick={onOrderNow}
-            className="px-12 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-base rounded-2xl shadow-xl shadow-cyan-600/40 inline-flex items-center gap-3 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full sm:w-auto px-8 sm:px-12 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-cyan-600/40 inline-flex items-center justify-center gap-3 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Zap className="w-5 h-5 fill-current" />
             <span>{priceConfigured ? 'ORDER NOW' : 'PRICE PENDING'}</span>

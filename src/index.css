@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
 body {
   -webkit-user-select: none;
   -moz-user-select: none;
@@ -63,28 +69,28 @@ input, textarea, select {
 
 @keyframes fd308PortraitPanLeft {
   0% {
-    transform: scale(1.04) translate3d(10%, 0, 0);
+    transform: scale(1) translate3d(1.5%, 0.5%, 0);
   }
   100% {
-    transform: scale(1.07) translate3d(-10%, 0, 0);
+    transform: scale(1.07) translate3d(-1.5%, -0.5%, 0);
   }
 }
 
 @keyframes fd308PortraitPanRight {
   0% {
-    transform: scale(1.06) translate3d(-10%, 0, 0);
+    transform: scale(1.06) translate3d(-1.5%, 0, 0);
   }
   100% {
-    transform: scale(1.04) translate3d(10%, 0, 0);
+    transform: scale(1) translate3d(1.5%, 0, 0);
   }
 }
 
 @keyframes fd308PortraitZoom {
   0% {
-    transform: scale(1.03) translate3d(0, 1%, 0);
+    transform: scale(1) translate3d(0, 1%, 0);
   }
   100% {
-    transform: scale(1.1) translate3d(0, -1%, 0);
+    transform: scale(1.08) translate3d(0, -1%, 0);
   }
 }
 
@@ -130,13 +136,37 @@ input, textarea, select {
   animation: fd308PullBack 7s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
 }
 
-/* Portrait mobile full-height edge-to-edge adaptation so wide 3-in-1 scenes sweep smoothly across all charging zones */
-@media (max-width: 639px) and (orientation: portrait) {
+/* Portrait mobile & tablet adaptation: keep the full 3-in-1 station visible and softly blended edge-to-edge into the dark blue canvas */
+@media (max-width: 1023px) and (orientation: portrait) {
+  .fd308-hero-stage {
+    padding-top: 4.5rem;
+    padding-bottom: 10.5rem;
+  }
+
   .fd308-hero-img {
-    width: auto !important;
-    min-width: 100%;
-    height: 100%;
-    max-width: none;
+    width: 100% !important;
+    height: auto !important;
+    max-height: 58dvh;
+    object-fit: contain !important;
+    object-position: center center !important;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.9) 14%,
+      black 28%,
+      black 72%,
+      rgba(0, 0, 0, 0.9) 86%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.9) 14%,
+      black 28%,
+      black 72%,
+      rgba(0, 0, 0, 0.9) 86%,
+      transparent 100%
+    );
   }
 
   .fd308-motion-0 {

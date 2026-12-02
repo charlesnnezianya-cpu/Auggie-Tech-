@@ -80,7 +80,7 @@ export const InternationalPhoneInput: React.FC<InternationalPhoneInputProps> = (
 
       {/* Searchable Country Dropdown */}
       {isOpen && (
-        <div className="absolute top-full left-0 mt-2 w-80 bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 overflow-hidden animate-fadeIn">
+        <div className="absolute top-full left-0 mt-2 w-[min(20rem,calc(100vw-3rem))] max-w-full bg-slate-900 border border-cyan-500/40 rounded-2xl shadow-2xl z-50 overflow-hidden animate-fadeIn">
           <div className="p-3 border-b border-slate-800 bg-slate-950">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />

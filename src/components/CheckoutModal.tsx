@@ -414,22 +414,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 sm:p-6">
+    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-2.5 sm:p-6">
       <div
         className="fixed inset-0 bg-slate-950/85 backdrop-blur-md transition-opacity"
         onClick={handleClose}
       />
 
-      <div className="relative bg-slate-950 border border-cyan-500/40 rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl z-10 overflow-hidden my-auto">
+      <div className="relative bg-slate-950 border border-cyan-500/40 rounded-2xl sm:rounded-3xl max-w-2xl w-full p-4 sm:p-8 shadow-2xl z-10 overflow-hidden my-auto">
         {step === 'form' ? (
           <div>
-            <div className="flex items-center justify-between pb-4 border-b border-slate-900 mb-6">
-              <div>
-                <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-0.5">
+            <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-900 mb-5 sm:mb-6">
+              <div className="min-w-0">
+                <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-0.5 truncate">
                   Auggie Tech Secure Checkout{' '}
                   {paystackConfig.configured && paystackConfig.testMode ? '· Test Mode (NGN)' : ''}
                 </span>
-                <h2 className="text-xl sm:text-2xl font-black text-white">
+                <h2 className="text-lg sm:text-2xl font-black text-white">
                   Customer Shipping & Payment
                 </h2>
               </div>
@@ -477,13 +477,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               {cjProduct && cjProduct.variants.length > 0 && (
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-400">Option:</span>
+                <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+                  <span className="text-xs text-slate-400 shrink-0">Option:</span>
                   <select
                     value={selectedVariantIdx}
                     onChange={(e) => onSelectVariant(Number(e.target.value))}
                     disabled={isBusy}
-                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                    className="flex-1 min-w-0 max-w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400 truncate"
                   >
                     {cjProduct.variants.map((v, idx) => (
                       <option key={v.optionId} value={idx}>
@@ -712,7 +712,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <button
                   type="submit"
                   disabled={isBusy || !txPriceConfigured}
-                  className="px-9 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm rounded-xl shadow-xl shadow-cyan-600/40 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  className="w-full sm:w-auto px-6 sm:px-9 py-3.5 sm:py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm rounded-xl shadow-xl shadow-cyan-600/40 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
                   {paymentPhase === 'initializing' ? (
                     <>

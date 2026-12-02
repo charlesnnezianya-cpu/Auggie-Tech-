@@ -147,7 +147,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white font-sans">
+    <div className="min-h-screen bg-slate-950 text-white font-sans overflow-x-clip w-full max-w-full">
       <Navbar
         currentPage={currentPage}
         onNavigate={(page) => {
