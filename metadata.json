@@ -1,0 +1,6 @@
+{
+  "name": "Auggie Tech 3-in-1 Charging Station",
+  "description": "Experience the ultimate 3-in-1 magnetic wireless charging station by Auggie Tech. Charge your phone, smartwatch, and earbuds simultaneously with cinematic tech design.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
