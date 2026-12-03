@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { PublicPricingConfig, SupportedCurrency } from '../types';
 import { formatMoney } from '../lib/currency';
+import { safeFetchJson } from '../lib/safeFetch';
 
 interface TrackOrderPageProps {
   onBackToHome: () => void;
@@ -94,18 +95,19 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await fetch('/api/orders/track', {
+      const result = await safeFetchJson<any>('/api/orders/track', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderRef: cleanRef, email: cleanEmail }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.order) {
+      if (!result.ok || !result.data?.order) {
         setTrackedOrder(null);
-        setErrorMsg(json.error || 'No order found matching that Order Reference and email address.');
+        setErrorMsg(
+          result.error || 'No order found matching that Order Reference and email address.'
+        );
         return;
       }
-      setTrackedOrder(json.order);
+      setTrackedOrder(result.data.order);
     } catch {
       setErrorMsg('Unable to check order status right now. Please try again.');
     } finally {

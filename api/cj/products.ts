@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
-import { cjClient } from '../../server/cjClient';
-import { verifyAdminToken } from '../../server/auth';
+import { cjClient } from '../../server/cjClient.js';
+import { verifyAdminToken } from '../../server/auth.js';
 
 export default async function handler(req: Request, res: Response) {
   if (req.method !== 'GET') {

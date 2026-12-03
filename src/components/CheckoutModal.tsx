@@ -26,6 +26,7 @@ import {
   formatMoney,
   isPriceConfigured,
 } from '../lib/currency';
+import { safeFetchJson } from '../lib/safeFetch';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -122,21 +123,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setStatusNotice('');
     setPaymentPhase('idle');
 
-    fetch('/api/payments/paystack/config')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data) {
-          setPaystackConfig({
-            configured: Boolean(data.configured),
-            mode: data.mode || 'unconfigured',
-            currency: (data.currency || 'NGN') as SupportedCurrency,
-            testMode: Boolean(data.testMode ?? true),
-          });
-        }
-      })
-      .catch(() => {
-        // Keep defaults if config check temporarily fails
-      });
+    safeFetchJson<any>('/api/payments/paystack/config').then(({ ok, data }) => {
+      if (ok && data) {
+        setPaystackConfig({
+          configured: Boolean(data.configured),
+          mode: data.mode || 'unconfigured',
+          currency: (data.currency || 'NGN') as SupportedCurrency,
+          testMode: Boolean(data.testMode ?? true),
+        });
+      }
+    });
   }, [isOpen]);
 
   // Fetch shipping options & estimated delivery times for Nigeria and worldwide destinations
@@ -147,7 +143,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     const loadShipping = async () => {
       setLoadingShipping(true);
       try {
-        const res = await fetch('/api/store/shipping', {
+        const { ok, data } = await safeFetchJson<any>('/api/store/shipping', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -157,10 +153,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             currency,
           }),
         });
-        const data = await res.json();
-        if (!cancelled && Array.isArray(data.options)) {
+        if (!cancelled && ok && Array.isArray(data?.options)) {
           setShippingOptions(data.options);
           setSelectedShippingIdx(0);
+        } else if (!cancelled && !ok) {
+          setShippingOptions([]);
         }
       } catch {
         if (!cancelled) setShippingOptions([]);
@@ -256,16 +253,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setStatusNotice('');
 
     try {
-      const verifyRes = await fetch('/api/payments/paystack/verify', {
+      const verifyResult = await safeFetchJson<any>('/api/payments/paystack/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reference, cancelled }),
       });
-      const verifyData = await verifyRes.json();
 
-      if (!verifyRes.ok) {
-        throw new Error(verifyData.error || 'Unable to verify payment status.');
+      if (!verifyResult.ok || !verifyResult.data) {
+        throw new Error(verifyResult.error || 'Unable to verify payment status.');
       }
+      const verifyData = verifyResult.data;
 
       if (!verifyData.verified || !verifyData.orderRef) {
         // Payment failed, abandoned, or cancelled: NO order was created
@@ -335,7 +332,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     const fullPhoneNumber = `${selectedCountry.dialCode} ${phoneValue.trim()}`;
 
     try {
-      const initRes = await fetch('/api/payments/paystack/initialize', {
+      const initResult = await safeFetchJson<any>('/api/payments/paystack/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -358,10 +355,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         }),
       });
 
-      const initData = await initRes.json();
-      if (!initRes.ok) {
-        throw new Error(initData.error || 'Failed to initialize payment.');
+      if (!initResult.ok || !initResult.data) {
+        throw new Error(initResult.error || 'Failed to initialize payment.');
       }
+      const initData = initResult.data;
 
       // Duplicate payment guard: if checkout session already paid, show verified confirmation
       if (initData.alreadyPaid && initData.orderRef) {

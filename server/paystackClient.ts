@@ -200,9 +200,18 @@ class PaystackClient {
       }),
     });
 
-    const json = (await res.json()) as PaystackInitializeResponse;
+    const rawText = await res.text().catch(() => '');
+    let json: PaystackInitializeResponse | null = null;
+    try {
+      json = rawText ? (JSON.parse(rawText) as PaystackInitializeResponse) : null;
+    } catch {
+      json = null;
+    }
+
     if (!res.ok || !json?.status || !json?.data?.access_code) {
-      throw new Error(json?.message || `Paystack initialization failed (${res.status}).`);
+      throw new Error(
+        json?.message || `Paystack initialization failed (HTTP ${res.status}).`
+      );
     }
 
     return json;
@@ -229,9 +238,19 @@ class PaystackClient {
       }
     );
 
-    const json = (await res.json()) as PaystackVerifyResponse;
+    const rawText = await res.text().catch(() => '');
+    let json: PaystackVerifyResponse | null = null;
+    try {
+      json = rawText ? (JSON.parse(rawText) as PaystackVerifyResponse) : null;
+    } catch {
+      json = null;
+    }
+
     if (!res.ok && !json?.data) {
-      throw new Error(json?.message || `Unable to verify transaction (${res.status}).`);
+      throw new Error(json?.message || `Unable to verify transaction (HTTP ${res.status}).`);
+    }
+    if (!json) {
+      throw new Error(`Invalid response received from Paystack verification (HTTP ${res.status}).`);
     }
     return json;
   }

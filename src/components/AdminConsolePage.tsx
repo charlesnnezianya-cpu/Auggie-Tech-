@@ -16,6 +16,7 @@ import {
   CreditCard,
 } from 'lucide-react';
 import { PublicPricingConfig, SupportedCurrency } from '../types';
+import { safeFetchJson } from '../lib/safeFetch';
 
 interface AdminPricingConfig extends PublicPricingConfig {
   shippingMarkupUsd: number;
@@ -83,9 +84,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
   const fetchAuthStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/auth/status');
-      const data = await res.json();
-      if (data?.mode) setAuthMode(data.mode);
+      const { ok, data } = await safeFetchJson<any>('/api/admin/auth/status');
+      if (ok && data?.mode) setAuthMode(data.mode);
     } catch {
       // ignore
     }
@@ -96,14 +96,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     setLoadingDash(true);
     setFeedbackMsg(null);
     try {
-      const res = await fetch('/api/admin/dashboard', {
+      const result = await safeFetchJson<any>('/api/admin/dashboard', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) {
+      if (result.status === 401) {
         setAdminToken('');
         return;
       }
-      const data = await res.json();
+      if (!result.ok || !result.data) {
+        throw new Error(result.error || 'Failed loading dashboard data.');
+      }
+      const data = result.data;
       setPricingDraft(data.pricing);
       setCjProduct(data.cjProduct);
       setCjNigeriaFreight(data.cjNigeriaFreight || []);
@@ -133,17 +136,16 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     setAuthLoading(true);
     try {
       const endpoint = authMode === 'needs_claim' ? '/api/admin/auth/claim' : '/api/admin/auth/login';
-      const res = await fetch(endpoint, {
+      const result = await safeFetchJson<any>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Authentication failed.');
+      if (!result.ok || !result.data?.token) {
+        setAuthError(result.error || 'Authentication failed.');
         return;
       }
-      setAdminToken(data.token);
+      setAdminToken(result.data.token);
       setPasswordInput('');
     } catch {
       setAuthError('Unable to reach server authentication endpoint.');
@@ -158,7 +160,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     setSavingPricing(true);
     setFeedbackMsg(null);
     try {
-      const res = await fetch('/api/admin/pricing', {
+      const result = await safeFetchJson<any>('/api/admin/pricing', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -166,11 +168,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         },
         body: JSON.stringify(pricingDraft),
       });
-      const data = await res.json();
-      if (!res.ok || !data.pricing) {
-        throw new Error(data.error || 'Failed updating pricing configuration');
+      if (!result.ok || !result.data?.pricing) {
+        throw new Error(result.error || 'Failed updating pricing configuration');
       }
-      setPricingDraft(data.pricing);
+      setPricingDraft(result.data.pricing);
       setFeedbackMsg({
         type: 'success',
         text: 'Selling prices, currency rates, and shipping configuration saved.',
@@ -206,7 +207,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         body = { dispatchToCj: true, dryRun: false };
       }
 
-      const res = await fetch(url, {
+      const result = await safeFetchJson<any>(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -214,8 +215,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Action failed');
+      if (!result.ok || !result.data) {
+        throw new Error(result.error || 'Action failed');
+      }
+      const data = result.data;
 
       setFeedbackMsg({
         type: 'success',

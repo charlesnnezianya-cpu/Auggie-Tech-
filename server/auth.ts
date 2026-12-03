@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
-import { getStoredAdminHash, setStoredAdminHash } from './store';
+import { getStoredAdminHash, setStoredAdminHash } from './store.js';
 
 /**
  * Server-side Admin Authentication & Bearer Token Verification.

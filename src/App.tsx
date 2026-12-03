@@ -6,6 +6,7 @@ import { TrackOrderPage } from './components/TrackOrderPage';
 import { CheckoutModal } from './components/CheckoutModal';
 import { auggieProduct } from './data/productData';
 import { DEFAULT_PUBLIC_PRICING } from './lib/currency';
+import { safeFetchJson } from './lib/safeFetch';
 import { CJProductPublic, PublicPricingConfig, SupportedCurrency } from './types';
 
 const AdminConsolePage = lazy(() =>
@@ -54,35 +55,28 @@ export default function App() {
       const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
       window.history.replaceState({}, '', cleanUrl);
 
-      fetch('/api/payments/paystack/verify', {
+      safeFetchJson<any>('/api/payments/paystack/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reference: paystackRef.trim() }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data?.verified && data?.orderRef) {
-            setTrackOrderPrefill(data.orderRef);
-            setCurrentPage('track');
-            setPaymentBanner({
-              type: 'success',
-              text: `Payment verified (${data.orderRef}). Enter your checkout email below to view full order & tracking details.`,
-            });
-          } else {
-            setPaymentBanner({
-              type: 'error',
-              text:
-                data?.message ||
-                'Payment was not completed. No order was created.',
-            });
-          }
-        })
-        .catch(() => {
+      }).then(({ ok, data, error }) => {
+        if (ok && data?.verified && data?.orderRef) {
+          setTrackOrderPrefill(data.orderRef);
+          setCurrentPage('track');
+          setPaymentBanner({
+            type: 'success',
+            text: `Payment verified (${data.orderRef}). Enter your checkout email below to view full order & tracking details.`,
+          });
+        } else {
           setPaymentBanner({
             type: 'error',
-            text: 'Unable to verify Paystack transaction automatically. Please retry checkout.',
+            text:
+              data?.message ||
+              error ||
+              'Payment was not completed. No order was created.',
           });
-        });
+        }
+      });
     }
   }, [isPrivateAdminRoute]);
 
@@ -90,24 +84,18 @@ export default function App() {
   const refreshPublicStorefront = async () => {
     try {
       const [prodRes, priceRes] = await Promise.all([
-        fetch('/api/store/product'),
-        fetch('/api/pricing/public'),
+        safeFetchJson<any>('/api/store/product'),
+        safeFetchJson<any>('/api/pricing/public'),
       ]);
 
-      if (prodRes.ok) {
-        const prodData = await prodRes.json();
-        if (prodData?.product) {
-          setCjProduct(prodData.product);
-        }
+      if (prodRes.ok && prodRes.data?.product) {
+        setCjProduct(prodRes.data.product);
       }
 
-      if (priceRes.ok) {
-        const priceData = await priceRes.json();
-        if (priceData?.pricing) {
-          setPricing(priceData.pricing);
-          if (priceData.pricing.defaultCurrency) {
-            setCurrency(priceData.pricing.defaultCurrency);
-          }
+      if (priceRes.ok && priceRes.data?.pricing) {
+        setPricing(priceRes.data.pricing);
+        if (priceRes.data.pricing.defaultCurrency) {
+          setCurrency(priceRes.data.pricing.defaultCurrency);
         }
       }
     } catch (err) {

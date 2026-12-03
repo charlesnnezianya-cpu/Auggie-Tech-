@@ -1,7 +1,7 @@
-import express, { Express, Request, Response } from 'express';
+import express, { Express, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { cjClient, TARGET_CJ_PRODUCT_SKU } from './cjClient';
-import { paystackClient } from './paystackClient';
+import { cjClient, TARGET_CJ_PRODUCT_SKU } from './cjClient.js';
+import { paystackClient } from './paystackClient.js';
 import {
   getPricingConfig,
   toPublicPricing,
@@ -22,19 +22,26 @@ import {
   SupportedCurrency,
   OrderRecord,
   PricingConfig,
-} from './store';
+} from './store.js';
 import {
   getAdminAuthStatus,
   claimInitialAdminPassword,
   verifyAdminPassword,
   issueAdminToken,
   requireAdmin,
-} from './auth';
+} from './auth.js';
 import {
   sendOrderLifecycleEmail,
   getEmailProviderStatus,
   buildTrackingUrl,
-} from './emailService';
+} from './emailService.js';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
 
 function computeCurrencySellingPrice(
   baseUsd: number | null,
@@ -140,7 +147,11 @@ async function buildAuthoritativeOrderDraft(
   }
 
   const resolvedVariant = cjClient.hasApiKey()
-    ? await cjClient.resolveVariantByOptionId(optionId).catch(() => null)
+    ? await withTimeout(
+        cjClient.resolveVariantByOptionId(optionId).catch(() => null),
+        4000,
+        null
+      )
     : null;
   const variantId = resolvedVariant?.vid || null;
   const variantSku = resolvedVariant?.sku || TARGET_CJ_PRODUCT_SKU;
@@ -159,11 +170,15 @@ async function buildAuthoritativeOrderDraft(
 
   if (cjClient.hasApiKey() && variantId) {
     try {
-      const freight = await cjClient.calculateFreight({
-        endCountryCode: countryCode,
-        vid: variantId,
-        quantity,
-      });
+      const freight = await withTimeout(
+        cjClient.calculateFreight({
+          endCountryCode: countryCode,
+          vid: variantId,
+          quantity,
+        }),
+        3000,
+        []
+      );
       let chosen = freight[0];
       if (shippingOptionId && /^ship-\d+$/.test(shippingOptionId)) {
         const idx = Number(shippingOptionId.slice(5));
@@ -776,6 +791,12 @@ export function createApiApp(): Express {
     }
   );
 
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.body !== undefined && req.readableEnded) {
+      (req as any)._body = true;
+    }
+    next();
+  });
   app.use(express.json());
 
   // ------------------------------------------------------------------
@@ -1673,6 +1694,27 @@ export function createApiApp(): Express {
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed syncing CJ tracking' });
     }
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    return res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[API Unhandled Error]:', err);
+    if (res.headersSent) {
+      return;
+    }
+    const statusCode =
+      typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+        ? err.status
+        : 500;
+    return res.status(statusCode).json({
+      error:
+        err?.type === 'entity.parse.failed'
+          ? 'Invalid JSON request body.'
+          : err?.message || 'Unexpected internal server error.',
+    });
   });
 
   return app;

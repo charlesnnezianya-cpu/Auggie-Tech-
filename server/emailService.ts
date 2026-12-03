@@ -5,7 +5,7 @@ import {
   hasNotificationBeenSent,
   recordNotificationLog,
   updateOrderRecord,
-} from './store';
+} from './store.js';
 
 /**
  * Server-Side Customer Notification Service
