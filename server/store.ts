@@ -221,45 +221,74 @@ function cleanEnvValue(name: string): string {
 }
 
 function getSupabaseUrlFromEnv(): string {
-  return (
+  const raw =
     cleanEnvValue('VITE_SUPABASE_URL') ||
     cleanEnvValue('SUPABASE_URL') ||
-    cleanEnvValue('NEXT_PUBLIC_SUPABASE_URL')
-  );
+    cleanEnvValue('NEXT_PUBLIC_SUPABASE_URL');
+  if (!raw) return '';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
 }
 
 function getSupabaseServiceKeyFromEnv(): string {
-  return cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') || cleanEnvValue('SUPABASE_SERVICE_KEY');
+  const raw = cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') || cleanEnvValue('SUPABASE_SERVICE_KEY');
+  return raw.replace(/^Bearer\s+/i, '').trim();
+}
+
+function decodeJwtPayload(key: string): Record<string, any> | null {
+  if (!key || key.split('.').length !== 3) return null;
+  try {
+    return JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
 }
 
 function isPublishableOrAnonSupabaseKey(key: string): boolean {
   if (!key) return false;
   if (key.startsWith('sb_publishable_')) return true;
-  if (key.split('.').length === 3) {
-    try {
-      const payload = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString('utf8'));
-      return payload?.role === 'anon';
-    } catch {
-      return false;
+  const payload = decodeJwtPayload(key);
+  return payload?.role === 'anon';
+}
+
+function getProjectRefMismatchMessage(url: string, key: string): string | null {
+  if (!url || !key || key.startsWith('sb_secret_')) return null;
+  const payload = decodeJwtPayload(key);
+  const jwtRef = typeof payload?.ref === 'string' ? payload.ref.trim() : '';
+  if (!jwtRef) return null;
+  try {
+    const host = new URL(url).hostname;
+    const urlRef = host.endsWith('.supabase.co') ? host.split('.')[0] : '';
+    if (urlRef && urlRef !== jwtRef) {
+      return `Database authentication failed: SUPABASE_SERVICE_ROLE_KEY belongs to Supabase project "${jwtRef}", while VITE_SUPABASE_URL points to "${urlRef}". Ensure both environment variables come from the same Supabase project.`;
     }
+  } catch {
+    // Ignore non-standard URLs
   }
-  return false;
+  return null;
 }
 
 export function isSupabaseAuthErrorMessage(msg?: string | null): boolean {
   if (!msg) return false;
-  return /invalid api key|invalid jwt|jwt expired|no api key found|apikey/i.test(msg);
+  return /invalid api key|invalid jwt|jwt expired|no api key found/i.test(msg);
 }
 
 export function formatSupabaseErrorMessage(rawMessage: string, context?: string): string {
   if (isSupabaseAuthErrorMessage(rawMessage)) {
-    const anonHint = isPublishableOrAnonSupabaseKey(getSupabaseServiceKeyFromEnv())
-      ? ' A public/anon key appears to be set instead of the Supabase secret/service_role key.'
-      : '';
-    return `Database authentication failed: Supabase rejected SUPABASE_SERVICE_ROLE_KEY ("Invalid API key").${anonHint} Verify that VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in your server environment variables belong to the same Supabase project with no extra quotes.`;
+    const url = getSupabaseUrlFromEnv();
+    const key = getSupabaseServiceKeyFromEnv();
+    if (isPublishableOrAnonSupabaseKey(key)) {
+      return 'Database authentication failed: SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key instead of your Supabase secret (sb_secret_...) or service_role key.';
+    }
+    const mismatch = getProjectRefMismatchMessage(url, key);
+    if (mismatch) return mismatch;
+    return 'Database authentication failed: Supabase rejected SUPABASE_SERVICE_ROLE_KEY ("Invalid API key"). Verify that VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Vercel belong to the same Supabase project and that the secret key has not been rotated or revoked.';
   }
   if (/row-level security/i.test(rawMessage)) {
-    return 'Database permission error: SUPABASE_SERVICE_ROLE_KEY must be the Supabase service_role/secret key (not the public anon key).';
+    return 'Database permission error: SUPABASE_SERVICE_ROLE_KEY must be the Supabase secret (sb_secret_...) or service_role key (not the public anon key).';
   }
   return context ? `${context}: ${rawMessage}` : rawMessage;
 }
@@ -272,8 +301,22 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   }
   const cacheKey = `${url}::${serviceKey.length}::${serviceKey.slice(0, 12)}`;
   if (!supabaseAdminClient || supabaseAdminCacheKey !== cacheKey) {
+    // New-format Supabase secret keys (sb_secret_...) are non-JWT keys and belong in the `apikey` header only.
+    const isNewSecretFormat = serviceKey.startsWith('sb_secret_');
+    const customFetch: typeof fetch | undefined = isNewSecretFormat
+      ? (input, init) => {
+          const headers = new Headers(init?.headers || {});
+          headers.set('apikey', serviceKey);
+          if (headers.get('Authorization') === `Bearer ${serviceKey}`) {
+            headers.delete('Authorization');
+          }
+          return fetch(input, { ...init, headers });
+        }
+      : undefined;
+
     supabaseAdminClient = createClient(url, serviceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
+      ...(customFetch ? { global: { fetch: customFetch } } : {}),
     });
     supabaseAdminCacheKey = cacheKey;
   }
@@ -287,12 +330,18 @@ export function isSupabaseAdminConfigured(): boolean {
 export async function verifySupabaseConnectionOrThrow(): Promise<void> {
   const sb = getSupabaseAdmin();
   if (!sb) return;
+  const url = getSupabaseUrlFromEnv();
   const serviceKey = getSupabaseServiceKeyFromEnv();
   if (isPublishableOrAnonSupabaseKey(serviceKey)) {
     const msg =
-      'Database authentication failed: SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key instead of your Supabase secret/service_role key.';
+      'Database authentication failed: SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key instead of your Supabase secret (sb_secret_...) or service_role key.';
     console.error('[Supabase Config Error]:', msg);
     throw new Error(msg);
+  }
+  const mismatch = getProjectRefMismatchMessage(url, serviceKey);
+  if (mismatch) {
+    console.error('[Supabase Config Error]:', mismatch);
+    throw new Error(mismatch);
   }
   const { error } = await sb.from('store_settings').select('key').limit(1);
   if (error && isSupabaseAuthErrorMessage(error.message)) {
