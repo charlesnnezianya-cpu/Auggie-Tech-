@@ -147,6 +147,10 @@ async function buildAuthoritativeOrderDraft(
   const variantName =
     resolvedVariant?.variantKey ||
     (body.variantName ? String(body.variantName).trim() : 'Standard Edition');
+  const supplierCostUsd =
+    resolvedVariant?.supplierPriceUsd && resolvedVariant.supplierPriceUsd > 0
+      ? Number(resolvedVariant.supplierPriceUsd.toFixed(2))
+      : 15.77;
   const quantity = Math.max(1, Math.min(99, Number(body.quantity) || 1));
 
   let internalLogisticName = 'CJ Packet Ordinary';
@@ -212,6 +216,7 @@ async function buildAuthoritativeOrderDraft(
         sku: variantSku || TARGET_CJ_PRODUCT_SKU,
         productName,
         quantity,
+        unitPrice: supplierCostUsd, // USD supplier price for CJ fulfilment
       },
     ],
   };
@@ -234,6 +239,7 @@ async function buildAuthoritativeOrderDraft(
     quantity,
     currency,
     unit_price: unitPrice,
+    supplier_cost_usd: supplierCostUsd,
     shipping_method: shippingMethod,
     shipping_cost: shippingCost,
     total_amount: totalAmount,
@@ -257,6 +263,124 @@ async function buildAuthoritativeOrderDraft(
     totalAmount,
     currency,
   };
+}
+
+async function dispatchOrderRecordToCj(
+  order: OrderRecord,
+  options?: { allowTestMode?: boolean }
+): Promise<{
+  success: boolean;
+  cjOrderId?: string;
+  order?: OrderRecord;
+  error?: string;
+  raw?: any;
+}> {
+  if (order.payment_status !== 'paid') {
+    return { success: false, error: 'Cannot dispatch order: payment is not marked as paid.' };
+  }
+
+  if (order.cj_order_id) {
+    return {
+      success: true,
+      cjOrderId: order.cj_order_id,
+      order,
+    };
+  }
+
+  if (order.payment_mode === 'test' && !options?.allowTestMode) {
+    return {
+      success: false,
+      error: 'Order was placed in Paystack Test Mode. Live CJ fulfilment is blocked to prevent real supplier charges.',
+    };
+  }
+
+  if (!cjClient.hasApiKey()) {
+    return {
+      success: false,
+      error: 'CJ_API_KEY environment variable is not configured on the server.',
+    };
+  }
+
+  // Resolve valid CJ variant ID (vid)
+  let vid = order.variant_id ? String(order.variant_id).trim() : '';
+  let sku = order.variant_sku ? String(order.variant_sku).trim() : TARGET_CJ_PRODUCT_SKU;
+  let supplierPriceUsd = order.supplier_cost_usd || 15.77;
+
+  if (!vid) {
+    try {
+      const prod = await cjClient.getProductDetails(TARGET_CJ_PRODUCT_SKU);
+      if (prod.variants.length > 0) {
+        vid = prod.variants[0].vid;
+        sku = prod.variants[0].sku || sku;
+        if (!order.supplier_cost_usd && prod.variants[0].supplierPriceUsd > 0) {
+          supplierPriceUsd = prod.variants[0].supplierPriceUsd;
+        }
+      }
+    } catch (err) {
+      console.warn('[Dispatch to CJ] Variant auto-resolution notice:', err);
+    }
+  }
+
+  if (!vid) {
+    const errorMsg = 'A valid CJ variant ID (vid) is required for CJ fulfilment. Check that CJ_PRODUCT_SKU is configured.';
+    await updateOrderRecord(order.order_ref, { cj_dispatch_error: errorMsg });
+    return { success: false, error: errorMsg };
+  }
+
+  const countryCode = (order.country_code || 'NG').trim().toUpperCase();
+  const countryName = (order.country || 'Nigeria').trim();
+  const logisticName = order.logistic_name || 'CJ Packet Ordinary';
+
+  try {
+    const cjRes = await cjClient.createOrder({
+      orderNumber: order.order_ref,
+      shippingCustomerName: order.customer_name,
+      receiverName: order.customer_name,
+      shippingPhone: order.phone,
+      shippingAddress: order.address,
+      shippingCity: order.city,
+      shippingProvince: order.state,
+      shippingCountryCode: countryCode,
+      shippingCountry: countryName,
+      fromCountryCode: 'CN',
+      logisticName,
+      shippingZip: order.postal_code,
+      email: order.email,
+      productName: order.product_name,
+      quantity: order.quantity,
+      unitPrice: supplierPriceUsd, // USD supplier price
+      vid,
+      sku,
+    });
+
+    if (!cjRes.success || !cjRes.cjOrderId) {
+      const errorMsg = cjRes.message || 'CJdropshipping rejected order creation.';
+      await updateOrderRecord(order.order_ref, { cj_dispatch_error: errorMsg });
+      return { success: false, error: errorMsg, raw: cjRes.raw };
+    }
+
+    const updated = await updateOrderRecord(order.order_ref, {
+      cj_order_id: cjRes.cjOrderId,
+      cj_order_status: 'CREATED',
+      status: 'processing',
+      cj_dispatched_at: new Date().toISOString(),
+      cj_dispatch_error: null,
+      variant_id: vid,
+      variant_sku: sku,
+      supplier_cost_usd: supplierPriceUsd,
+    });
+
+    return {
+      success: true,
+      cjOrderId: cjRes.cjOrderId,
+      order: updated || order,
+      raw: cjRes.raw,
+    };
+  } catch (err: any) {
+    const errorMsg = err?.message || 'Unexpected error communicating with CJdropshipping.';
+    await updateOrderRecord(order.order_ref, { cj_dispatch_error: errorMsg });
+    return { success: false, error: errorMsg };
+  }
 }
 
 async function finalizeVerifiedPaystackOrder(
@@ -401,10 +525,33 @@ async function finalizeVerifiedPaystackOrder(
       paid_at: paidAt,
     });
 
+    let orderToReturn = order;
     if (!deduplicated) {
-      await sendOrderLifecycleEmail(order, 'order_confirmed').catch((err) => {
+      await sendOrderLifecycleEmail(orderToReturn, 'order_confirmed').catch((err) => {
         console.warn('[Paystack Verify] Confirmation email warning:', err);
       });
+    }
+
+    // Auto-dispatch verified Live Mode orders to CJdropshipping (keep Test Mode strictly blocked)
+    if (expectedMode === 'live' && cjClient.hasApiKey() && !orderToReturn.cj_order_id) {
+      try {
+        console.log(
+          `[Auto-Fulfillment] Auto-dispatching live verified order ${orderToReturn.order_ref} to CJdropshipping...`
+        );
+        const dispatchRes = await dispatchOrderRecordToCj(orderToReturn);
+        if (dispatchRes.success && dispatchRes.order) {
+          orderToReturn = dispatchRes.order;
+        }
+      } catch (err: any) {
+        console.error(
+          `[Auto-Fulfillment] Error auto-dispatching order ${orderToReturn.order_ref} to CJ:`,
+          err
+        );
+      }
+    } else if (expectedMode === 'test') {
+      console.log(
+        `[Auto-Fulfillment] Order ${orderToReturn.order_ref} is in Test Mode. Real CJ fulfilment dispatch blocked.`
+      );
     }
 
     return {
@@ -415,7 +562,7 @@ async function finalizeVerifiedPaystackOrder(
       rawStatus,
       gatewayResponse: tx?.gateway_response || 'Successful',
       channel: tx?.channel || null,
-      order,
+      order: orderToReturn,
     };
   }
 
@@ -522,25 +669,68 @@ export function createApiApp(): Express {
           ? req.body
           : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
 
-        const signHeader = req.headers['sign'] as string | undefined;
-        const customSecretHeader = req.headers['x-cj-webhook-secret'] as string | undefined;
+        const signHeader = (req.headers['sign'] || req.headers['Sign']) as string | undefined;
+        const customSecretHeader = (req.headers['x-cj-webhook-secret'] || req.headers['X-CJ-Webhook-Secret']) as string | undefined;
 
-        const verification = cjClient.verifyWebhookSignature(rawBody, signHeader, customSecretHeader);
+        const verification = await cjClient.verifyWebhookSignatureAsync(rawBody, signHeader, customSecretHeader);
         if (!verification.valid) {
           return res.status(401).json({ error: verification.reason || 'Unauthorized webhook signature' });
         }
 
         const payload = JSON.parse(rawBody.toString('utf8') || '{}');
         const params = payload?.params || payload?.data || payload || {};
-        const orderNumber = String(params.orderNumber || params.orderRef || '').trim();
-        const cjOrderId = String(params.cjOrderId || params.orderId || '').trim();
-        const cjStatus = String(params.orderStatus || params.status || '').trim();
-        const trackNumber = params.trackNumber ? String(params.trackNumber).trim() : '';
-        const logisticName = params.logisticName ? String(params.logisticName).trim() : '';
+
+        const storeOrderList = Array.isArray(params.storeOrderNumbers)
+          ? params.storeOrderNumbers.map((s: any) => String(s).trim())
+          : params.storeOrderNumbers
+            ? [String(params.storeOrderNumbers).trim()]
+            : [];
+
+        const orderNumber = String(
+          params.orderNumber ||
+          params.orderRef ||
+          params.storeOrderId ||
+          storeOrderList[0] ||
+          ''
+        ).trim();
+
+        const cjOrderId = String(params.orderId || params.cjOrderId || '').trim();
+        const cjStatus = String(
+          params.trackingStatus ||
+          params.trackStatus ||
+          params.orderStatus ||
+          params.status ||
+          ''
+        ).trim();
+
+        // Support all officially documented tracking number fields from CJ logistics webhooks
+        const trackNumber = String(
+          params.trackingNumber ||
+          params.trackNumber ||
+          params.logisticsTrackNumber ||
+          params.waybillNumber ||
+          params.billCode ||
+          ''
+        ).trim();
+
+        const logisticName = String(
+          params.logisticName ||
+          params.logisticsName ||
+          params.shippingMethod ||
+          ''
+        ).trim();
 
         let order: OrderRecord | null = null;
         if (orderNumber) {
           order = await getOrderByRef(orderNumber);
+        }
+        if (!order && storeOrderList.length > 0) {
+          for (const num of storeOrderList) {
+            if (num) {
+              order = await getOrderByRef(num);
+              if (order) break;
+            }
+          }
         }
         if (!order && cjOrderId) {
           order = await getOrderByCjOrderId(cjOrderId);
@@ -1121,7 +1311,15 @@ export function createApiApp(): Express {
         });
       }
 
-      const orderData = req.body;
+      const orderData = req.body || {};
+      const vid = orderData.vid ? String(orderData.vid).trim() : '';
+      if (!vid) {
+        return res.status(400).json({
+          success: false,
+          error: 'A valid CJ variant ID (vid) is required for order creation.',
+        });
+      }
+
       const cjResult = await cjClient.createOrder({
         orderNumber: orderData.orderNumber || orderData.orderRef,
         shippingCustomerName: orderData.shippingCustomerName || orderData.receiverName || orderData.customerName,
@@ -1139,9 +1337,18 @@ export function createApiApp(): Express {
         productName: orderData.productName,
         quantity: Number(orderData.quantity) || 1,
         unitPrice: Number(orderData.unitPrice) || 0,
-        vid: orderData.vid,
+        vid,
         sku: orderData.sku || TARGET_CJ_PRODUCT_SKU,
       });
+
+      if (!cjResult.success) {
+        return res.status(400).json({
+          success: false,
+          cjConfigured: true,
+          error: cjResult.message || 'CJdropshipping rejected order creation',
+          data: cjResult,
+        });
+      }
 
       return res.json({ success: true, cjConfigured: true, data: cjResult });
     } catch (err: any) {
@@ -1212,11 +1419,24 @@ export function createApiApp(): Express {
 
       const emailStatus = getEmailProviderStatus();
 
+      let cjBalance: { amount?: number; currency?: string } | null = null;
+      if (cjClient.hasApiKey()) {
+        try {
+          const bal = await cjClient.getBalance();
+          if (bal.success) {
+            cjBalance = { amount: bal.amount, currency: bal.currency };
+          }
+        } catch (err) {
+          console.warn('[Admin Dashboard] CJ balance query notice:', err);
+        }
+      }
+
       return res.json({
         pricing,
         cjProduct,
         cjNigeriaFreight,
         cjIntlFreight,
+        cjBalance,
         orders,
         notifications,
         integrations: {
@@ -1301,44 +1521,20 @@ export function createApiApp(): Express {
       }
 
       let cjDispatchResult = null;
-      if (dispatchToCj && !dryRun && updated?.payment_mode === 'test') {
-        return res.status(400).json({
-          error: 'Live CJdropshipping purchases cannot be triggered for Paystack Test Mode transactions.',
-          order: updated,
-        });
-      }
-
-      if (dispatchToCj && !dryRun && cjClient.hasApiKey() && updated && !updated.cj_order_id) {
-        const cjResp = await cjClient.createOrder({
-          orderNumber: updated.order_ref,
-          shippingCustomerName: updated.customer_name,
-          receiverName: updated.customer_name,
-          shippingPhone: updated.phone,
-          shippingAddress: updated.address,
-          shippingCity: updated.city,
-          shippingProvince: updated.state,
-          shippingCountryCode: updated.country_code || 'NG',
-          shippingCountry: updated.country,
-          fromCountryCode: 'CN',
-          logisticName: updated.logistic_name || updated.shipping_method || 'CJ Packet Ordinary',
-          shippingZip: updated.postal_code,
-          email: updated.email,
-          productName: updated.product_name,
-          quantity: updated.quantity,
-          unitPrice: updated.unit_price,
-          vid: updated.variant_id || undefined,
-          sku: updated.variant_sku || TARGET_CJ_PRODUCT_SKU,
-        });
-
-        const cjId = cjResp?.data?.orderId || cjResp?.data?.cjOrderId || null;
-        if (cjId) {
-          updated = await updateOrderRecord(orderRef, {
-            cj_order_id: String(cjId),
-            cj_order_status: 'CREATED',
-            status: 'processing',
+      if (dispatchToCj && !dryRun) {
+        if (updated?.payment_mode === 'test') {
+          return res.status(400).json({
+            error: 'Live CJdropshipping purchases cannot be triggered for Paystack Test Mode transactions.',
+            order: updated,
           });
         }
-        cjDispatchResult = cjResp;
+
+        if (updated && !updated.cj_order_id) {
+          cjDispatchResult = await dispatchOrderRecordToCj(updated);
+          if (cjDispatchResult.success && cjDispatchResult.order) {
+            updated = cjDispatchResult.order;
+          }
+        }
       }
 
       return res.json({
@@ -1349,6 +1545,92 @@ export function createApiApp(): Express {
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed confirming payment' });
+    }
+  });
+
+  app.post('/api/admin/orders/:orderRef/dispatch-cj', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
+      const order = await getOrderByRef(orderRef);
+      if (!order) {
+        return res.status(404).json({ error: 'Order not found.' });
+      }
+
+      if (order.payment_status !== 'paid') {
+        return res.status(400).json({ error: 'Only paid orders can be dispatched to CJdropshipping.' });
+      }
+
+      if (order.cj_order_id) {
+        return res.json({
+          success: true,
+          alreadyDispatched: true,
+          cjOrderId: order.cj_order_id,
+          order,
+        });
+      }
+
+      const forceTestDispatch = Boolean(req.body?.forceTestDispatch === true);
+      if (order.payment_mode === 'test' && !forceTestDispatch) {
+        return res.status(400).json({
+          error: 'Order was placed in Paystack Test Mode. Live CJ purchases are blocked to prevent real supplier charges.',
+          order,
+          isTestMode: true,
+        });
+      }
+
+      const dispatchRes = await dispatchOrderRecordToCj(order, { allowTestMode: forceTestDispatch });
+      if (!dispatchRes.success) {
+        return res.status(400).json({
+          error: dispatchRes.error || 'Failed to dispatch order to CJdropshipping.',
+          raw: dispatchRes.raw,
+        });
+      }
+
+      return res.json({
+        success: true,
+        cjOrderId: dispatchRes.cjOrderId,
+        order: dispatchRes.order,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to dispatch order to CJ.' });
+    }
+  });
+
+  app.get('/api/admin/cj/balance', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      if (!cjClient.hasApiKey()) {
+        return res.json({ configured: false, error: 'CJ_API_KEY environment variable is not configured.' });
+      }
+      const balance = await cjClient.getBalance();
+      return res.json({ configured: true, ...balance });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to check CJ balance.' });
+    }
+  });
+
+  app.post('/api/admin/orders/:orderRef/pay-cj-balance', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
+      const order = await getOrderByRef(orderRef);
+      if (!order) {
+        return res.status(404).json({ error: 'Order not found.' });
+      }
+      if (!order.cj_order_id) {
+        return res.status(400).json({ error: 'Order must be created in CJdropshipping before balance payment.' });
+      }
+      const payRes = await cjClient.payBalance(order.cj_order_id);
+      if (!payRes.success) {
+        return res.status(400).json({
+          error: payRes.error || 'CJ balance payment failed. Ensure your CJ Wallet has sufficient USD funds.',
+          raw: payRes.data,
+        });
+      }
+      const updated = await updateOrderRecord(orderRef, {
+        cj_order_status: 'PAID',
+      });
+      return res.json({ success: true, order: updated, raw: payRes.data });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to process CJ balance payment.' });
     }
   });
 

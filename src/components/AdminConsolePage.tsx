@@ -13,6 +13,7 @@ import {
   Truck,
   ArrowLeft,
   LogOut,
+  CreditCard,
 } from 'lucide-react';
 import { PublicPricingConfig, SupportedCurrency } from '../types';
 
@@ -74,6 +75,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [orders, setOrders] = useState<any[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [integrations, setIntegrations] = useState<any>(null);
+  const [cjBalance, setCjBalance] = useState<{ amount?: number; currency?: string } | null>(null);
 
   const [profitRegion, setProfitRegion] = useState<'NG' | 'INTL'>('NG');
   const [selectedCourierIdx, setSelectedCourierIdx] = useState(0);
@@ -106,6 +108,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setCjProduct(data.cjProduct);
       setCjNigeriaFreight(data.cjNigeriaFreight || []);
       setCjIntlFreight(data.cjIntlFreight || []);
+      setCjBalance(data.cjBalance || null);
       setOrders(data.orders || []);
       setNotifications(data.notifications || []);
       setIntegrations(data.integrations || null);
@@ -181,16 +184,27 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
   const handleOrderAction = async (
     orderRef: string,
-    action: 'confirm_only' | 'confirm_dispatch' | 'sync_tracking'
+    action: 'confirm_only' | 'confirm_dispatch' | 'dispatch_cj' | 'pay_cj_balance' | 'sync_tracking'
   ) => {
     if (!adminToken) return;
     setActionBusyRef(orderRef);
     setFeedbackMsg(null);
     try {
-      const url =
-        action === 'sync_tracking'
-          ? `/api/admin/orders/${encodeURIComponent(orderRef)}/sync-tracking`
-          : `/api/admin/orders/${encodeURIComponent(orderRef)}/confirm-payment`;
+      let url = `/api/admin/orders/${encodeURIComponent(orderRef)}/confirm-payment`;
+      let body: any = { dispatchToCj: false, dryRun: false };
+
+      if (action === 'sync_tracking') {
+        url = `/api/admin/orders/${encodeURIComponent(orderRef)}/sync-tracking`;
+        body = {};
+      } else if (action === 'dispatch_cj') {
+        url = `/api/admin/orders/${encodeURIComponent(orderRef)}/dispatch-cj`;
+        body = {};
+      } else if (action === 'pay_cj_balance') {
+        url = `/api/admin/orders/${encodeURIComponent(orderRef)}/pay-cj-balance`;
+        body = {};
+      } else if (action === 'confirm_dispatch') {
+        body = { dispatchToCj: true, dryRun: false };
+      }
 
       const res = await fetch(url, {
         method: 'POST',
@@ -198,11 +212,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify(
-          action === 'confirm_dispatch'
-            ? { dispatchToCj: true, dryRun: false }
-            : { dispatchToCj: false, dryRun: false }
-        ),
+        body: JSON.stringify(body),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Action failed');
@@ -212,7 +222,11 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         text:
           action === 'sync_tracking'
             ? `Tracking synced for ${orderRef}.`
-            : `Order ${orderRef} confirmed${action === 'confirm_dispatch' ? ' and dispatched to CJ' : ''}.`,
+            : action === 'dispatch_cj'
+              ? `Order ${orderRef} successfully dispatched to CJdropshipping (CJ Order ID: ${data.cjOrderId || 'Created'}).`
+              : action === 'pay_cj_balance'
+                ? `Order ${orderRef} successfully paid with CJ Wallet balance!`
+                : `Order ${orderRef} confirmed${action === 'confirm_dispatch' ? ' and dispatched to CJ' : ''}.`,
       });
       await loadDashboard(adminToken);
     } catch (err: any) {
@@ -812,7 +826,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
             {activeTab === 'orders' && (
               <div className="space-y-5">
                 {integrations && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
                     <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
                       <span className="text-slate-400">Paystack Gateway</span>
                       <span className={integrations.paystackConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
@@ -829,6 +843,16 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       <span className="text-slate-400">CJdropshipping API</span>
                       <span className={integrations.cjConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
                         {integrations.cjConfigured ? 'Connected' : 'Missing CJ_API_KEY'}
+                      </span>
+                    </div>
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                      <span className="text-slate-400">CJ Wallet Balance</span>
+                      <span className={cjBalance && typeof cjBalance.amount === 'number' ? 'text-emerald-400 font-bold font-mono' : 'text-slate-400'}>
+                        {cjBalance && typeof cjBalance.amount === 'number'
+                          ? `$${cjBalance.amount.toFixed(2)} USD`
+                          : integrations.cjConfigured
+                            ? 'Connected'
+                            : 'Missing Key'}
                       </span>
                     </div>
                     <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
@@ -887,9 +911,15 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                 <> · Track: <span className="text-cyan-300 font-mono">{ord.tracking_number}</span></>
                               )}
                             </p>
+                            {ord.cj_dispatch_error && !ord.cj_order_id && (
+                              <p className="text-rose-400 text-[11px] font-mono mt-1 flex items-center gap-1">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>CJ Error: {ord.cj_dispatch_error}</span>
+                              </p>
+                            )}
                           </div>
 
-                          <div className="flex flex-wrap gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {ord.payment_status !== 'paid' && (
                               <>
                                 <button
@@ -914,22 +944,84 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                 )}
                               </>
                             )}
+
+                            {ord.payment_status === 'paid' && !ord.cj_order_id && (
+                              ord.payment_mode === 'test' ? (
+                                <span className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-semibold text-xs flex items-center gap-1.5">
+                                  Test Order (CJ Blocked)
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={actionBusyRef === ord.order_ref}
+                                  onClick={() => handleOrderAction(ord.order_ref, 'dispatch_cj')}
+                                  className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-all shadow-md shadow-cyan-500/20"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  <span>Send to CJ</span>
+                                </button>
+                              )
+                            )}
+
                             {ord.cj_order_id && (
-                              <button
-                                type="button"
-                                disabled={actionBusyRef === ord.order_ref}
-                                onClick={() => handleOrderAction(ord.order_ref, 'sync_tracking')}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 font-semibold flex items-center gap-1.5"
-                              >
-                                <Truck className="w-3.5 h-3.5" />
-                                <span>Sync Tracking</span>
-                              </button>
+                              <>
+                                <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/30 text-cyan-300 font-mono text-[11px] flex items-center gap-1">
+                                  CJ: {ord.cj_order_id} ({ord.cj_order_status || 'CREATED'})
+                                </span>
+                                {ord.cj_order_status !== 'PAID' && ord.cj_order_status !== 'SHIPPED' && ord.cj_order_status !== 'DELIVERED' && (
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyRef === ord.order_ref}
+                                    onClick={() => handleOrderAction(ord.order_ref, 'pay_cj_balance')}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 font-semibold flex items-center gap-1.5"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Pay with CJ Balance</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={actionBusyRef === ord.order_ref}
+                                  onClick={() => handleOrderAction(ord.order_ref, 'sync_tracking')}
+                                  className="px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 font-semibold flex items-center gap-1.5"
+                                >
+                                  <Truck className="w-3.5 h-3.5" />
+                                  <span>Sync Tracking</span>
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
+                  <h4 className="font-bold text-white flex items-center gap-2">
+                    <Package className="w-4 h-4 text-cyan-400" />
+                    <span>CJdropshipping Fulfillment & Supplier Payment Workflow</span>
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-300">
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">1. Order Dispatch</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Paystack Live Mode orders are automatically created in CJ upon verified customer payment. Test Mode orders are safely blocked. For unpaid or manual orders, use <span className="text-cyan-300 font-semibold">Send to CJ</span>.
+                      </p>
+                    </div>
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">2. Supplier Payment</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Orders are placed under CJ <span className="text-white font-mono">payType: 3</span> (safe unpaid layout). Fund your CJ Wallet in USD, then click <span className="text-emerald-300 font-semibold">Pay with CJ Balance</span> or complete payment in your CJdropshipping portal under <span className="text-white font-mono">Orders &gt; Dropshipping Orders</span>.
+                      </p>
+                    </div>
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">3. Tracking & Updates</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Once packaged, CJ pushes tracking numbers to <span className="text-white font-mono">/api/webhooks/cj</span> automatically, sending customer shipping emails. You can also click <span className="text-blue-300 font-semibold">Sync Tracking</span> anytime.
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 {notifications.length > 0 && (

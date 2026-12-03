@@ -22,7 +22,15 @@ export default async function handler(req: Request, res: Response) {
       });
     }
 
-    const orderData = req.body;
+    const orderData = req.body || {};
+    const vid = orderData.vid ? String(orderData.vid).trim() : '';
+    if (!vid) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid CJ variant ID (vid) is required for order creation.',
+      });
+    }
+
     const cjResult = await cjClient.createOrder({
       orderNumber: orderData.orderNumber || orderData.orderRef,
       shippingCustomerName: orderData.shippingCustomerName || orderData.receiverName || orderData.customerName,
@@ -40,9 +48,18 @@ export default async function handler(req: Request, res: Response) {
       productName: orderData.productName,
       quantity: Number(orderData.quantity) || 1,
       unitPrice: Number(orderData.unitPrice) || 0,
-      vid: orderData.vid,
+      vid,
       sku: orderData.sku,
     });
+
+    if (!cjResult.success) {
+      return res.status(400).json({
+        success: false,
+        cjConfigured: true,
+        error: cjResult.message || 'CJdropshipping rejected order creation',
+        data: cjResult,
+      });
+    }
 
     return res.status(200).json({
       success: true,

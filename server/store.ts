@@ -54,6 +54,7 @@ export interface OrderRecord {
   quantity: number;
   currency: SupportedCurrency;
   unit_price: number;
+  supplier_cost_usd?: number | null;
   shipping_method?: string | null;
   shipping_cost: number;
   total_amount: number;
@@ -65,6 +66,8 @@ export interface OrderRecord {
   paid_at?: string | null;
   cj_order_id?: string | null;
   cj_order_status?: string | null;
+  cj_dispatched_at?: string | null;
+  cj_dispatch_error?: string | null;
   tracking_number?: string | null;
   tracking_url?: string | null;
   logistic_name?: string | null;

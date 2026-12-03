@@ -92,11 +92,22 @@ export interface CJCreateOrderParams {
   logisticName?: string;
   shippingZip: string;
   email?: string;
+  houseNumber?: string;
   productName: string;
   quantity: number;
-  unitPrice: number;
-  vid?: string;
+  unitPrice: number; // Supplier USD price
+  vid: string; // Valid CJ variant ID (required)
   sku?: string;
+  payType?: number;
+}
+
+export interface CJCreateOrderResult {
+  success: boolean;
+  cjOrderId?: string;
+  orderNumber: string;
+  message?: string;
+  data?: any;
+  raw?: any;
 }
 
 function stripHtmlTags(raw: string): string {
@@ -181,6 +192,27 @@ class CJTokenManager {
 
   public getOpenId(): string | null {
     return this.openId || process.env.CJ_OPEN_ID?.trim() || null;
+  }
+
+  public async getOpenIdAsync(): Promise<string | null> {
+    const explicit = process.env.CJ_OPEN_ID?.trim();
+    if (explicit) return explicit;
+    if (this.openId) return this.openId;
+
+    const apiKey = process.env.CJ_API_KEY;
+    if (apiKey) {
+      const hash = this.getApiKeyHash(apiKey);
+      if (this.loadPersistedToken(hash) && this.openId) {
+        return this.openId;
+      }
+      try {
+        await this.getAccessToken();
+        if (this.openId) return this.openId;
+      } catch (err) {
+        console.warn('[CJ Client] Failed obtaining openId via getAccessToken:', err);
+      }
+    }
+    return null;
   }
 
   private getApiKeyHash(apiKey: string): string {
@@ -349,6 +381,48 @@ class CJTokenManager {
 
     if (signHeader && !openId) {
       return { valid: false, reason: 'Cannot verify CJ signature before CJ openId is initialized' };
+    }
+
+    return { valid: true };
+  }
+
+  /**
+   * Asynchronous webhook signature verification that resolves CJ openId from cache or CJ API
+   * before checking the HMAC-SHA256 signature.
+   */
+  public async verifyWebhookSignatureAsync(
+    rawBody: Buffer,
+    signHeader?: string,
+    customSecretHeader?: string
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const customSecret = process.env.CJ_WEBHOOK_SECRET?.trim();
+    if (customSecret && customSecretHeader) {
+      const expected = Buffer.from(customSecret, 'utf8');
+      const provided = Buffer.from(customSecretHeader.trim(), 'utf8');
+      if (expected.length === provided.length && crypto.timingSafeEqual(expected, provided)) {
+        return { valid: true };
+      }
+    }
+
+    if (signHeader) {
+      const openId = await this.getOpenIdAsync();
+      if (!openId) {
+        return {
+          valid: false,
+          reason: 'Cannot verify CJ signature: CJ openId is unconfigured and could not be retrieved from CJ API.',
+        };
+      }
+      const computed = crypto.createHmac('sha256', openId).update(rawBody).digest('base64');
+      const a = Buffer.from(computed, 'utf8');
+      const b = Buffer.from(signHeader.trim(), 'utf8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        return { valid: true };
+      }
+      return { valid: false, reason: 'Invalid CJ webhook signature' };
+    }
+
+    if (customSecret && !signHeader && !customSecretHeader) {
+      return { valid: false, reason: 'Missing webhook authorization signature' };
     }
 
     return { valid: true };
@@ -685,9 +759,22 @@ class CJTokenManager {
 
   /**
    * Create an order in CJdropshipping (Order Creation v3)
+   *
+   * Officially supported payType options:
+   *  - payType: 3 (default & safe): Creates order layout in CJ system without immediate wallet deduction.
+   *  - payType: 2: Direct balance payment from CJ Wallet at creation time (requires pre-funded CJ Wallet).
    */
-  public async createOrder(params: CJCreateOrderParams) {
+  public async createOrder(params: CJCreateOrderParams): Promise<CJCreateOrderResult> {
+    const vid = params.vid ? String(params.vid).trim() : '';
+    if (!vid) {
+      throw new Error('A valid CJ variant ID (vid) is required for CJdropshipping order creation.');
+    }
+
     const token = await this.getAccessToken();
+    const payType =
+      typeof params.payType === 'number'
+        ? params.payType
+        : Number(process.env.CJ_PAY_TYPE) || 3;
 
     const orderPayload = {
       orderNumber: params.orderNumber,
@@ -703,13 +790,13 @@ class CJTokenManager {
       shippingZip: params.shippingZip,
       shippingPhone: params.shippingPhone,
       email: params.email || '',
-      houseNumber: '',
-      payType: 3,
+      houseNumber: params.houseNumber || '',
+      payType,
       remark: `Auggie Tech Order: ${params.productName} (Qty: ${params.quantity})`,
       products: [
         {
-          vid: params.vid || process.env.CJ_VARIANT_ID || undefined,
-          sku: params.sku || process.env.CJ_PRODUCT_SKU || undefined,
+          vid,
+          sku: params.sku || TARGET_CJ_PRODUCT_SKU,
           productName: params.productName,
           quantity: params.quantity,
           unitPrice: params.unitPrice,
@@ -717,9 +804,11 @@ class CJTokenManager {
       ],
     };
 
-    console.log(`[CJ Client] Creating order ${params.orderNumber} in CJdropshipping...`);
+    console.log(
+      `[CJ Client] Creating order ${params.orderNumber} in CJdropshipping (payType: ${payType}, vid: ${vid})...`
+    );
 
-    return this.cjFetchJson(
+    const json = await this.cjFetchJson(
       'https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrderV3',
       {
         method: 'POST',
@@ -730,6 +819,136 @@ class CJTokenManager {
         body: JSON.stringify(orderPayload),
       }
     );
+
+    // Validate CJ API response according to official schema
+    const isOk = Boolean(
+      json &&
+        (json.code === 200 || json.code === '200') &&
+        (json.result === true || json.result === 'true')
+    );
+
+    let cjOrderId: string | undefined = undefined;
+    if (typeof json?.data === 'string' && json.data.trim()) {
+      cjOrderId = json.data.trim();
+    } else if (json?.data && typeof json.data === 'object') {
+      cjOrderId =
+        json.data.orderId ||
+        json.data.cjOrderId ||
+        json.data.id ||
+        json.data.orderNumber ||
+        undefined;
+      if (cjOrderId) cjOrderId = String(cjOrderId).trim();
+    }
+
+    if (!isOk || !cjOrderId) {
+      const errMsg = json?.message || 'CJdropshipping rejected order creation';
+      console.warn(
+        `[CJ Client] createOrderV3 failed: code=${json?.code}, result=${json?.result}, message=${errMsg}`
+      );
+      return {
+        success: false,
+        orderNumber: params.orderNumber,
+        message: errMsg,
+        raw: json,
+      };
+    }
+
+    console.log(
+      `[CJ Client] createOrderV3 success: CJ Order ID ${cjOrderId} for store order ${params.orderNumber}`
+    );
+    return {
+      success: true,
+      cjOrderId,
+      orderNumber: params.orderNumber,
+      message: json?.message || 'Order created successfully in CJdropshipping',
+      data: json.data,
+      raw: json,
+    };
+  }
+
+  /**
+   * Check available CJ Wallet balance (USD).
+   * Official API: GET https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/getBalance
+   */
+  public async getBalance(): Promise<{
+    success: boolean;
+    amount?: number;
+    currency?: string;
+    raw?: any;
+    error?: string;
+  }> {
+    const token = await this.getAccessToken();
+    const json = await this.cjFetchJson(
+      'https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/getBalance',
+      {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'CJ-Access-Token': token,
+        },
+      }
+    );
+
+    if (json?.code === 200 && (json?.result === true || json?.result === 'true')) {
+      const rawAmount = json?.data?.amount ?? json?.data?.balance ?? json?.data;
+      const amount = typeof rawAmount === 'number' ? rawAmount : Number(rawAmount) || 0;
+      return {
+        success: true,
+        amount,
+        currency: String(json?.data?.currency || 'USD'),
+        raw: json,
+      };
+    }
+
+    return {
+      success: false,
+      error: json?.message || 'Failed to retrieve CJ balance',
+      raw: json,
+    };
+  }
+
+  /**
+   * Pay for an unpaid CJ order using your pre-funded CJ Wallet balance.
+   * Official API: POST https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/payBalance
+   */
+  public async payBalance(cjOrderId: string): Promise<{
+    success: boolean;
+    data?: any;
+    error?: string;
+  }> {
+    const cleanId = cjOrderId.trim();
+    if (!cleanId) {
+      throw new Error('CJ Order ID is required for balance payment.');
+    }
+    const token = await this.getAccessToken();
+    console.log(`[CJ Client] Paying CJ order ${cleanId} with CJ Wallet balance...`);
+    const json = await this.cjFetchJson(
+      'https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/payBalance',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CJ-Access-Token': token,
+        },
+        body: JSON.stringify({ orderId: cleanId }),
+      }
+    );
+
+    if (
+      json &&
+      (json.code === 200 || json.code === '200') &&
+      (json.result === true || json.result === 'true')
+    ) {
+      return { success: true, data: json.data };
+    }
+
+    return {
+      success: false,
+      error:
+        json?.message ||
+        'CJ balance payment failed. Check that your CJ Wallet has sufficient USD balance.',
+      data: json,
+    };
   }
 
   /**
