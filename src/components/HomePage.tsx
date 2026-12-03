@@ -6,7 +6,12 @@ import {
   PublicPricingConfig,
   SupportedCurrency,
 } from '../types';
-import { computeSellingPriceInCurrency, formatMoney, isPriceConfigured } from '../lib/currency';
+import {
+  computeDiscountPercent,
+  formatUsd,
+  getDisplayPriceUsd,
+  getOriginalDisplayPriceUsd,
+} from '../lib/currency';
 
 interface HomePageProps {
   product: Product;
@@ -95,8 +100,12 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   const activeFrame = CINEMATIC_FRAMES[currentScene];
-  const priceConfigured = isPriceConfigured(pricing, currency);
-  const unitPrice = computeSellingPriceInCurrency(pricing, currency);
+  const unitDisplayUsd = getDisplayPriceUsd(pricing);
+  const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
+  const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
+  const priceConfigured = unitDisplayUsd > 0;
+  const totalDisplayUsd = Number((unitDisplayUsd * quantity).toFixed(2));
+  const totalOriginalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
 
   return (
@@ -170,12 +179,26 @@ export const HomePage: React.FC<HomePageProps> = ({
           {/* Price, Variant & Quantity Selector */}
           <div className="flex flex-wrap items-center justify-between lg:justify-start gap-3 sm:gap-6 w-full lg:w-auto min-w-0">
             <div className="shrink-0">
-              <span className="text-[10px] sm:text-[11px] text-slate-400 block uppercase tracking-wider font-semibold">
-                Total Price ({currency})
-              </span>
-              <span className="text-xl min-[375px]:text-2xl sm:text-3xl font-black text-white font-mono tabular-nums tracking-tight">
-                {priceConfigured ? formatMoney(unitPrice * quantity, pricing, currency) : 'Price Pending'}
-              </span>
+              <div className="flex items-center gap-2 mb-0.5">
+                <span className="text-[10px] sm:text-[11px] text-slate-400 uppercase tracking-wider font-semibold">
+                  {quantity > 1 ? `Total (${quantity}x)` : 'Price'}
+                </span>
+                {discountPercent > 0 && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase">
+                    {discountPercent}% OFF
+                  </span>
+                )}
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-xl min-[375px]:text-2xl sm:text-3xl font-black text-white font-mono tabular-nums tracking-tight">
+                  {priceConfigured ? formatUsd(totalDisplayUsd) : 'Price Pending'}
+                </span>
+                {priceConfigured && totalOriginalUsd > totalDisplayUsd && (
+                  <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
+                    {formatUsd(totalOriginalUsd)}
+                  </span>
+                )}
+              </div>
             </div>
 
             {cjProduct && cjProduct.variants.length > 0 && (

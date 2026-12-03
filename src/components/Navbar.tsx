@@ -1,21 +1,14 @@
 import React from 'react';
 import { PackageSearch } from 'lucide-react';
-import { PublicPricingConfig, SupportedCurrency } from '../types';
 
 interface NavbarProps {
   currentPage: 'home' | 'features' | 'track';
   onNavigate: (page: 'home' | 'features' | 'track') => void;
-  pricing: PublicPricingConfig;
-  currency: SupportedCurrency;
-  onChangeCurrency: (currency: SupportedCurrency) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentPage,
   onNavigate,
-  pricing,
-  currency,
-  onChangeCurrency,
 }) => {
   return (
     <header className="fixed top-0 left-0 right-0 z-50 w-full max-w-full bg-slate-950/75 backdrop-blur-sm border-b border-cyan-500/20 py-2.5 sm:py-4 transition-all">
@@ -41,7 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </button>
 
-        {/* Public Storefront Navigation & Currency Selector */}
+        {/* Public Storefront Navigation */}
         <div className="flex items-center gap-1.5 min-[375px]:gap-2 sm:gap-6 shrink-0 min-w-0">
           {currentPage === 'features' ? (
             <button
@@ -74,19 +67,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span>Track Order</span>
           </button>
 
-          {/* Customer Currency Selector (NGN + International) */}
-          <select
-            value={currency}
-            onChange={(e) => onChangeCurrency(e.target.value as SupportedCurrency)}
-            aria-label="Select currency"
-            className="w-[66px] min-[375px]:w-[74px] sm:w-auto bg-slate-900/90 border border-cyan-500/30 rounded-lg sm:rounded-xl px-1 py-1 min-[375px]:px-1.5 min-[375px]:py-1.5 sm:px-3 sm:py-2 text-[9.5px] min-[375px]:text-[10.5px] sm:text-xs font-bold text-cyan-300 focus:outline-none focus:border-cyan-400 cursor-pointer shrink-0 truncate"
+          <span
+            aria-label="Storefront currency USD"
+            className="bg-slate-900/90 border border-cyan-500/30 rounded-lg sm:rounded-xl px-2 py-1 min-[375px]:px-2.5 min-[375px]:py-1.5 sm:px-3 sm:py-1.5 text-[9.5px] min-[375px]:text-[10.5px] sm:text-xs font-bold text-cyan-300 shrink-0 whitespace-nowrap"
           >
-            {pricing.currencies.map((c) => (
-              <option key={c.code} value={c.code}>
-                {c.code} ({c.symbol})
-              </option>
-            ))}
-          </select>
+            USD ($)
+          </span>
         </div>
       </div>
     </header>

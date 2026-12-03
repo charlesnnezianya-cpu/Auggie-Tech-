@@ -19,7 +19,7 @@ export default function App() {
   );
   const [currentPage, setCurrentPage] = useState<'home' | 'features' | 'track'>('home');
   const [pricing, setPricing] = useState<PublicPricingConfig>(DEFAULT_PUBLIC_PRICING);
-  const [currency, setCurrency] = useState<SupportedCurrency>(DEFAULT_PUBLIC_PRICING.defaultCurrency);
+  const currency: SupportedCurrency = 'USD';
   const [cjProduct, setCjProduct] = useState<CJProductPublic | null>(null);
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
 
@@ -94,9 +94,6 @@ export default function App() {
 
       if (priceRes.ok && priceRes.data?.pricing) {
         setPricing(priceRes.data.pricing);
-        if (priceRes.data.pricing.defaultCurrency) {
-          setCurrency(priceRes.data.pricing.defaultCurrency);
-        }
       }
     } catch (err) {
       console.warn('Storefront sync notice:', err);
@@ -142,9 +139,6 @@ export default function App() {
           setCurrentPage(page);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        pricing={pricing}
-        currency={currency}
-        onChangeCurrency={setCurrency}
       />
 
       {paymentBanner && (

@@ -15,7 +15,12 @@ import {
   PublicPricingConfig,
   SupportedCurrency,
 } from '../types';
-import { computeSellingPriceInCurrency, formatMoney, isPriceConfigured } from '../lib/currency';
+import {
+  computeDiscountPercent,
+  formatUsd,
+  getDisplayPriceUsd,
+  getOriginalDisplayPriceUsd,
+} from '../lib/currency';
 
 interface FeaturesPageProps {
   product: Product;
@@ -38,9 +43,12 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
   onBackToHome,
   onOrderNow,
 }) => {
-  const priceConfigured = isPriceConfigured(pricing, currency);
-  const unitPrice = computeSellingPriceInCurrency(pricing, currency);
-  const displayPrice = priceConfigured ? formatMoney(unitPrice, pricing, currency) : 'Price Pending';
+  const unitDisplayUsd = getDisplayPriceUsd(pricing);
+  const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
+  const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
+  const priceConfigured = unitDisplayUsd > 0;
+  const displayPrice = priceConfigured ? formatUsd(unitDisplayUsd) : 'Price Pending';
+  const originalPrice = formatUsd(unitOriginalUsd);
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
 
   const mergedSpecs = [
@@ -72,8 +80,8 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
             {cjProduct?.description || product.description}
           </p>
 
-          {cjProduct && (
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs">
+            {cjProduct && (
               <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-mono font-bold">
                 <PackageCheck className="w-4 h-4" />
                 <span>
@@ -82,11 +90,23 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                     : 'Currently Restocking'}
                 </span>
               </span>
-              <span className="px-3.5 py-1.5 rounded-xl bg-slate-900 border border-cyan-500/30 text-white font-mono font-bold">
-                {priceConfigured ? `${displayPrice} (${currency})` : 'Price Pending'}
+            )}
+            <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-xl bg-slate-900 border border-cyan-500/30">
+              <span className="text-base sm:text-lg font-black text-white font-mono tabular-nums">
+                {displayPrice}
               </span>
+              {priceConfigured && unitOriginalUsd > unitDisplayUsd && (
+                <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
+                  {originalPrice}
+                </span>
+              )}
+              {discountPercent > 0 && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-extrabold tracking-wider uppercase">
+                  {discountPercent}% OFF
+                </span>
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         {/* Product Variants Selector */}
@@ -325,11 +345,28 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
           <h2 className="text-xl sm:text-4xl font-black text-white mb-3">
             Ready to Upgrade Your Workspace?
           </h2>
-          <p className="text-slate-300 text-sm mb-6 max-w-md mx-auto">
+          <p className="text-slate-300 text-sm mb-4 max-w-md mx-auto">
             {priceConfigured
-              ? `Order the Auggie Tech FD-308 3-in-1 Magnetic Wireless Charging Station today for ${displayPrice}.`
+              ? 'Order the Auggie Tech FD-308 3-in-1 Magnetic Wireless Charging Station today.'
               : 'Selling price will appear once configured in the store admin dashboard.'}
           </p>
+          {priceConfigured && (
+            <div className="flex items-center justify-center gap-3 mb-6">
+              <span className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums">
+                {displayPrice}
+              </span>
+              {unitOriginalUsd > unitDisplayUsd && (
+                <span className="text-sm sm:text-base text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
+                  {originalPrice}
+                </span>
+              )}
+              {discountPercent > 0 && (
+                <span className="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-extrabold tracking-wider uppercase">
+                  {discountPercent}% OFF
+                </span>
+              )}
+            </div>
+          )}
           <button
             type="button"
             disabled={!priceConfigured}

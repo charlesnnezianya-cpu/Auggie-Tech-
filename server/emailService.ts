@@ -14,19 +14,70 @@ import {
  * Prevents duplicate emails using the order_notifications ledger.
  */
 
+export function isTestingSenderAddress(fromAddress: string): boolean {
+  return /@resend\.dev\b/i.test(fromAddress);
+}
+
 export function getEmailProviderStatus(): {
   configured: boolean;
   provider: 'resend' | 'smtp' | 'none';
   fromAddress: string;
+  testingMode: boolean;
+  domainWarning: string | null;
 } {
-  const fromAddress = process.env.EMAIL_FROM?.trim() || 'Auggie Tech <orders@auggietech.com>';
+  const fromAddress = (process.env.EMAIL_FROM || '').trim().replace(/^["']|["']$/g, '');
+  const freeEmailDomain = /@(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|icloud\.com)\b/i.test(
+    fromAddress
+  );
+  const testingMode = Boolean(fromAddress && isTestingSenderAddress(fromAddress));
+
   if (process.env.RESEND_API_KEY?.trim()) {
-    return { configured: true, provider: 'resend', fromAddress };
+    if (!fromAddress) {
+      return {
+        configured: false,
+        provider: 'resend',
+        fromAddress: '',
+        testingMode: false,
+        domainWarning: 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.',
+      };
+    }
+    return {
+      configured: true,
+      provider: 'resend',
+      fromAddress,
+      testingMode,
+      domainWarning: testingMode
+        ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused; test emails are restricted to your verified Resend account email.'
+        : freeEmailDomain
+          ? 'EMAIL_FROM uses a free webmail domain. Resend requires a verified custom domain (or onboarding@resend.dev for test delivery to your account email).'
+          : null,
+    };
   }
   if (process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
-    return { configured: true, provider: 'smtp', fromAddress };
+    if (!fromAddress) {
+      return {
+        configured: false,
+        provider: 'smtp',
+        fromAddress: '',
+        testingMode: false,
+        domainWarning: 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.',
+      };
+    }
+    const isResendSmtp = /resend\.com/i.test(process.env.SMTP_HOST);
+    return {
+      configured: true,
+      provider: 'smtp',
+      fromAddress,
+      testingMode: isResendSmtp && testingMode,
+      domainWarning:
+        isResendSmtp && testingMode
+          ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused.'
+          : isResendSmtp && freeEmailDomain
+            ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
+            : null,
+    };
   }
-  return { configured: false, provider: 'none', fromAddress };
+  return { configured: false, provider: 'none', fromAddress, testingMode: false, domainWarning: null };
 }
 
 function escapeHtml(value: string): string {
@@ -242,6 +293,29 @@ export async function sendOrderLifecycleEmail(
     return { sent: true, deduplicated: false, dryRun: true, provider: getEmailProviderStatus().provider };
   }
 
+  const emailStatus = getEmailProviderStatus();
+  if (emailStatus.testingMode) {
+    const skipMsg =
+      'Customer lifecycle email skipped while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev).';
+    const now = new Date().toISOString();
+    await recordNotificationLog({
+      order_ref: order.order_ref,
+      event_type: eventType,
+      recipient_email: order.email,
+      provider: emailStatus.provider,
+      status: 'skipped_not_configured',
+      error_message: skipMsg,
+      sent_at: now,
+    });
+    return {
+      sent: false,
+      deduplicated: false,
+      skippedNotConfigured: true,
+      provider: emailStatus.provider,
+      error: skipMsg,
+    };
+  }
+
   try {
     const result = await sendEmailRaw({
       to: order.email,
@@ -302,4 +376,62 @@ export async function sendOrderLifecycleEmail(
       error: err?.message || 'Email dispatch failed',
     };
   }
+}
+
+/**
+ * Safely sends a test email ONLY to the verified Resend account owner email
+ * configured via RESEND_TEST_EMAIL. Never accepts arbitrary customer recipients.
+ */
+export async function sendResendTestEmail(): Promise<{
+  sent: boolean;
+  to?: string;
+  from?: string;
+  provider: string;
+  error?: string;
+}> {
+  const status = getEmailProviderStatus();
+  if (!status.configured) {
+    return {
+      sent: false,
+      provider: status.provider,
+      error:
+        status.domainWarning ||
+        'Email service (RESEND_API_KEY and EMAIL_FROM) is not configured.',
+    };
+  }
+
+  const verifiedOwnerEmail = (process.env.RESEND_TEST_EMAIL || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (!verifiedOwnerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedOwnerEmail)) {
+    return {
+      sent: false,
+      provider: status.provider,
+      error:
+        'RESEND_TEST_EMAIL is not configured. Set RESEND_TEST_EMAIL to your verified Resend account email address.',
+    };
+  }
+
+  const appUrl = buildAppBaseUrl() || 'https://auggietech.vercel.app';
+  const result = await sendEmailRaw({
+    to: verifiedOwnerEmail,
+    subject: 'Auggie Tech — Resend Email Configuration Test',
+    html: `<div style="font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;padding:24px;">
+      <div style="max-width:520px;margin:0 auto;background:#0f172a;border:1px solid rgba(34,211,238,0.3);border-radius:14px;padding:24px;">
+        <p style="margin:0 0 8px;font-size:11px;letter-spacing:0.25em;color:#22d3ee;font-weight:700;">AUGGIE TECH</p>
+        <h2 style="margin:0 0 12px;color:#ffffff;">Resend Test Email Successful</h2>
+        <p style="margin:0 0 12px;font-size:14px;color:#cbd5e1;">Your Auggie Tech backend email integration is working cleanly using <code>${escapeHtml(status.fromAddress)}</code>.</p>
+        <p style="margin:0;font-size:12px;color:#94a3b8;">Storefront URL: ${escapeHtml(appUrl)}</p>
+      </div>
+    </div>`,
+    text: `Auggie Tech Resend Test Email\n\nSender: ${status.fromAddress}\nStorefront: ${appUrl}`,
+  });
+
+  return {
+    sent: result.ok,
+    to: verifiedOwnerEmail,
+    from: status.fromAddress,
+    provider: result.provider,
+    error: result.error,
+  };
 }

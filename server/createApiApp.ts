@@ -19,6 +19,7 @@ import {
   updateOrderRecord,
   listNotificationsAdmin,
   isSupabaseAdminConfigured,
+  checkSupabaseHealth,
   SupportedCurrency,
   OrderRecord,
   PricingConfig,
@@ -32,6 +33,7 @@ import {
 } from './auth.js';
 import {
   sendOrderLifecycleEmail,
+  sendResendTestEmail,
   getEmailProviderStatus,
   buildTrackingUrl,
 } from './emailService.js';
@@ -43,11 +45,44 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   ]);
 }
 
+const inFlightFinalizations = new Map<string, Promise<any>>();
+const inFlightCjDispatches = new Map<string, Promise<any>>();
+
 function computeCurrencySellingPrice(
   baseUsd: number | null,
   currencyCode: SupportedCurrency,
   pricing: PricingConfig
 ): number {
+  if (currencyCode === 'NGN') {
+    if (
+      typeof pricing.ngnPaymentAmount === 'number' &&
+      Number.isFinite(pricing.ngnPaymentAmount) &&
+      pricing.ngnPaymentAmount > 0
+    ) {
+      return Math.round(pricing.ngnPaymentAmount);
+    }
+    const ngnEntry = pricing.currencies.find((c) => c.code === 'NGN');
+    if (
+      ngnEntry &&
+      ngnEntry.customSellingPrice !== null &&
+      Number.isFinite(ngnEntry.customSellingPrice) &&
+      ngnEntry.customSellingPrice > 0
+    ) {
+      return Math.round(ngnEntry.customSellingPrice);
+    }
+    return 44000;
+  }
+
+  if (currencyCode === 'USD') {
+    if (
+      typeof pricing.displayPriceUsd === 'number' &&
+      Number.isFinite(pricing.displayPriceUsd) &&
+      pricing.displayPriceUsd > 0
+    ) {
+      return Number(pricing.displayPriceUsd.toFixed(2));
+    }
+  }
+
   const entry = pricing.currencies.find((c) => c.code === currencyCode);
   if (
     entry &&
@@ -55,16 +90,14 @@ function computeCurrencySellingPrice(
     Number.isFinite(entry.customSellingPrice) &&
     entry.customSellingPrice > 0
   ) {
-    return currencyCode === 'NGN'
-      ? Math.round(entry.customSellingPrice)
-      : Number(entry.customSellingPrice.toFixed(2));
+    return Number(entry.customSellingPrice.toFixed(2));
   }
   if (baseUsd === null || !Number.isFinite(baseUsd) || baseUsd <= 0) {
     return 0;
   }
   const rate = entry?.exchangeRateFromUsd || 1;
   const converted = baseUsd * rate;
-  return currencyCode === 'NGN' ? Math.round(converted) : Number(converted.toFixed(2));
+  return Number(converted.toFixed(2));
 }
 
 function convertUsdAmount(
@@ -290,6 +323,52 @@ async function dispatchOrderRecordToCj(
   error?: string;
   raw?: any;
 }> {
+  const lockKey = order.order_ref.trim().toUpperCase();
+  const existingFlight = inFlightCjDispatches.get(lockKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const runDispatch = async (): Promise<{
+    success: boolean;
+    cjOrderId?: string;
+    order?: OrderRecord;
+    error?: string;
+    raw?: any;
+  }> => {
+    const latestOrder = (await getOrderByRef(lockKey)) || order;
+    if (latestOrder.payment_status !== 'paid') {
+      return { success: false, error: 'Cannot dispatch order: payment is not marked as paid.' };
+    }
+
+    if (latestOrder.cj_order_id) {
+      return {
+        success: true,
+        cjOrderId: latestOrder.cj_order_id,
+        order: latestOrder,
+      };
+    }
+
+    return executeDispatchOrderRecordToCj(latestOrder, options);
+  };
+
+  const promise = runDispatch().finally(() => {
+    inFlightCjDispatches.delete(lockKey);
+  });
+  inFlightCjDispatches.set(lockKey, promise);
+  return promise;
+}
+
+async function executeDispatchOrderRecordToCj(
+  order: OrderRecord,
+  options?: { allowTestMode?: boolean }
+): Promise<{
+  success: boolean;
+  cjOrderId?: string;
+  order?: OrderRecord;
+  error?: string;
+  raw?: any;
+}> {
   if (order.payment_status !== 'paid') {
     return { success: false, error: 'Cannot dispatch order: payment is not marked as paid.' };
   }
@@ -413,6 +492,32 @@ async function finalizeVerifiedPaystackOrder(
   order?: OrderRecord;
 }> {
   const cleanRef = reference.trim();
+  const existingFlight = inFlightFinalizations.get(cleanRef);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const run = executeFinalizeVerifiedPaystackOrder(cleanRef, options).finally(() => {
+    inFlightFinalizations.delete(cleanRef);
+  });
+  inFlightFinalizations.set(cleanRef, run);
+  return run;
+}
+
+async function executeFinalizeVerifiedPaystackOrder(
+  cleanRef: string,
+  options?: { cancelledByCustomer?: boolean }
+): Promise<{
+  verified: boolean;
+  deduplicated?: boolean;
+  supabaseSynced?: boolean;
+  paymentStatus: 'paid' | 'failed' | 'abandoned' | 'cancelled';
+  rawStatus?: string;
+  gatewayResponse?: string | null;
+  channel?: string | null;
+  message?: string;
+  order?: OrderRecord;
+}> {
 
   // Check already verified & created order first (prevents duplicate charges/orders)
   const existingPaidOrder = await getOrderByPaymentRef(cleanRef);
@@ -1433,9 +1538,10 @@ export function createApiApp(): Express {
         }
       }
 
-      const [orders, notifications] = await Promise.all([
+      const [orders, notifications, supabaseHealth] = await Promise.all([
         listOrdersAdmin(),
         listNotificationsAdmin(),
+        checkSupabaseHealth(),
       ]);
 
       const emailStatus = getEmailProviderStatus();
@@ -1462,9 +1568,13 @@ export function createApiApp(): Express {
         notifications,
         integrations: {
           cjConfigured: cjClient.hasApiKey(),
-          supabaseAdminConfigured: isSupabaseAdminConfigured(),
+          supabaseAdminConfigured: supabaseHealth.configured,
+          supabaseSchemaReady: supabaseHealth.schemaReady,
+          supabaseError: supabaseHealth.error,
           emailConfigured: emailStatus.configured,
           emailProvider: emailStatus.provider,
+          emailTestingMode: emailStatus.testingMode,
+          emailDomainWarning: emailStatus.domainWarning,
           paystackConfigured: paystackClient.isConfigured(),
           paystackMode: paystackClient.getMode(),
         },
@@ -1474,18 +1584,46 @@ export function createApiApp(): Express {
     }
   });
 
+  app.post('/api/admin/email/test', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const result = await sendResendTestEmail();
+      if (!result.sent) {
+        return res.status(400).json({ error: result.error || 'Unable to send test email.', ...result });
+      }
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to send test email.' });
+    }
+  });
+
   app.put('/api/admin/pricing', requireAdmin, async (req: Request, res: Response) => {
     try {
       const body = req.body || {};
-      const rawBase = body.baseSellingPriceUsd;
-      const parsedBaseUsd =
-        rawBase === null || rawBase === undefined || rawBase === '' || Number(rawBase) <= 0
-          ? null
-          : Number(rawBase);
+      const parsedDisplayUsd = Number(body.displayPriceUsd ?? body.baseSellingPriceUsd);
+      const parsedOriginalUsd = Number(body.originalDisplayPriceUsd);
+      const parsedNgnAmount = Number(
+        body.ngnPaymentAmount ??
+          (Array.isArray(body.currencies)
+            ? body.currencies.find((c: any) => c?.code === 'NGN')?.customSellingPrice
+            : undefined)
+      );
+
+      if (body.displayPriceUsd !== undefined && (!Number.isFinite(parsedDisplayUsd) || parsedDisplayUsd <= 0)) {
+        return res.status(400).json({ error: 'Display price (USD) must be greater than zero.' });
+      }
+      if (body.originalDisplayPriceUsd !== undefined && (!Number.isFinite(parsedOriginalUsd) || parsedOriginalUsd <= 0)) {
+        return res.status(400).json({ error: 'Original crossed-out price (USD) must be greater than zero.' });
+      }
+      if (body.ngnPaymentAmount !== undefined && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount <= 0)) {
+        return res.status(400).json({ error: 'Paystack payment amount (NGN) must be greater than zero.' });
+      }
 
       const updated = await updatePricingConfig({
-        baseSellingPriceUsd: parsedBaseUsd,
-        defaultCurrency: body.defaultCurrency,
+        displayPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
+        originalDisplayPriceUsd: Number.isFinite(parsedOriginalUsd) && parsedOriginalUsd > 0 ? parsedOriginalUsd : undefined,
+        ngnPaymentAmount: Number.isFinite(parsedNgnAmount) && parsedNgnAmount > 0 ? parsedNgnAmount : undefined,
+        baseSellingPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
+        defaultCurrency: 'USD',
         nigeriaShippingFeeUsd: Number(body.nigeriaShippingFeeUsd),
         internationalShippingFeeUsd: Number(body.internationalShippingFeeUsd),
         shippingPricingMode: body.shippingPricingMode,
@@ -1666,7 +1804,14 @@ export function createApiApp(): Express {
         return res.status(400).json({ error: 'Order has not been dispatched to CJdropshipping yet.' });
       }
       const detail = await cjClient.getOrderDetail(order.cj_order_id);
-      const cjTrack = detail?.data?.trackNumber ? String(detail.data.trackNumber).trim() : '';
+      const cjTrack = String(
+        detail?.data?.trackingNumber ||
+          detail?.data?.trackNumber ||
+          detail?.data?.logisticsTrackNumber ||
+          detail?.data?.waybillNumber ||
+          detail?.data?.billCode ||
+          ''
+      ).trim();
       const cjStatus = detail?.data?.orderStatus ? String(detail.data.orderStatus).trim() : '';
       const cjLogistic = detail?.data?.logisticName ? String(detail.data.logisticName).trim() : '';
 

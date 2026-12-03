@@ -13,7 +13,24 @@ import { getStoredAdminHash, setStoredAdminHash } from './store.js';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET?.trim() || EPHEMERAL_SESSION_SECRET;
+  const explicit = process.env.SESSION_SECRET?.trim();
+  if (explicit) return explicit;
+
+  const seedParts = [
+    process.env.ADMIN_PASSWORD?.trim(),
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+    process.env.PAYSTACK_SECRET_KEY?.trim(),
+    process.env.CJ_API_KEY?.trim(),
+  ].filter(Boolean);
+
+  if (seedParts.length > 0) {
+    return crypto
+      .createHmac('sha256', 'auggie-admin-session-v1')
+      .update(seedParts.join(':'))
+      .digest('hex');
+  }
+
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 function hashPasswordScrypt(password: string): string {

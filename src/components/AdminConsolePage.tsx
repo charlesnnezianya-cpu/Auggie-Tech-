@@ -15,7 +15,8 @@ import {
   LogOut,
   CreditCard,
 } from 'lucide-react';
-import { PublicPricingConfig, SupportedCurrency } from '../types';
+import { PublicPricingConfig } from '../types';
+import { computeDiscountPercent, formatNgn, formatUsd } from '../lib/currency';
 import { safeFetchJson } from '../lib/safeFetch';
 
 interface AdminPricingConfig extends PublicPricingConfig {
@@ -246,25 +247,18 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
   const ngnEntry = pricingDraft?.currencies.find((c) => c.code === 'NGN');
   const ngnRate = ngnEntry?.exchangeRateFromUsd || 1600;
-  const ngnCustomPrice =
-    ngnEntry?.customSellingPrice !== null &&
-    ngnEntry?.customSellingPrice !== undefined &&
-    ngnEntry.customSellingPrice > 0
-      ? ngnEntry.customSellingPrice
-      : null;
-
-  const sellingUsd =
-    pricingDraft?.baseSellingPriceUsd && pricingDraft.baseSellingPriceUsd > 0
-      ? pricingDraft.baseSellingPriceUsd
-      : ngnCustomPrice && ngnRate > 0
-        ? ngnCustomPrice / ngnRate
-        : 0;
   const sellingNgn =
-    ngnCustomPrice !== null
-      ? ngnCustomPrice
-      : sellingUsd > 0
-        ? Math.round(sellingUsd * ngnRate)
+    pricingDraft?.ngnPaymentAmount && pricingDraft.ngnPaymentAmount > 0
+      ? pricingDraft.ngnPaymentAmount
+      : ngnEntry?.customSellingPrice && ngnEntry.customSellingPrice > 0
+        ? ngnEntry.customSellingPrice
         : 0;
+
+  const displayUsd = pricingDraft?.displayPriceUsd ?? 31.5;
+  const originalDisplayUsd = pricingDraft?.originalDisplayPriceUsd ?? 50.0;
+  const displayDiscountPct = computeDiscountPercent(displayUsd, originalDisplayUsd);
+
+  const sellingUsd = sellingNgn > 0 && ngnRate > 0 ? sellingNgn / ngnRate : 0;
   const customerShippingUsd = pricingDraft
     ? pricingDraft.shippingPricingMode === 'cj_plus_markup'
       ? supplierShippingCost + pricingDraft.shippingMarkupUsd
@@ -442,21 +436,24 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-xs text-cyan-300 font-semibold mb-1">
-                        NGN Selling Price (₦)
+                        Storefront Display Price ($ USD)
                       </label>
                       <input
                         type="number"
-                        step="1"
-                        min="0"
-                        placeholder="Set NGN price (e.g. 95000)"
-                        value={ngnEntry?.customSellingPrice ?? ''}
+                        step="0.01"
+                        min="0.01"
+                        required
+                        placeholder="31.50"
+                        value={pricingDraft.displayPriceUsd ?? ''}
                         onChange={(e) => {
-                          const val = e.target.value === '' ? null : Number(e.target.value);
+                          const val = e.target.value === '' ? 0 : Number(e.target.value);
                           const updatedCurrencies = pricingDraft.currencies.map((c) =>
-                            c.code === 'NGN' ? { ...c, customSellingPrice: val } : c
+                            c.code === 'USD' ? { ...c, customSellingPrice: val > 0 ? val : null } : c
                           );
                           setPricingDraft({
                             ...pricingDraft,
+                            displayPriceUsd: val,
+                            baseSellingPriceUsd: val > 0 ? val : null,
                             currencies: updatedCurrencies,
                           });
                         }}
@@ -464,45 +461,55 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">
-                        Base Selling Price (USD, Optional)
+                      <label className="block text-xs text-slate-300 font-semibold mb-1">
+                        Original Crossed-Out Price ($ USD)
                       </label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
-                        placeholder="Auto / optional"
-                        value={pricingDraft.baseSellingPriceUsd ?? ''}
+                        required
+                        placeholder="50.00"
+                        value={pricingDraft.originalDisplayPriceUsd ?? ''}
                         onChange={(e) =>
                           setPricingDraft({
                             ...pricingDraft,
-                            baseSellingPriceUsd:
-                              e.target.value === '' ? null : Number(e.target.value),
+                            originalDisplayPriceUsd:
+                              e.target.value === '' ? 0 : Number(e.target.value),
                           })
                         }
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-sm font-mono"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-sm font-mono focus:outline-none focus:border-cyan-400"
                       />
+                      {displayDiscountPct > 0 && (
+                        <span className="inline-block mt-1 text-[10px] font-mono font-bold text-emerald-400">
+                          Badge preview: {displayDiscountPct}% OFF
+                        </span>
+                      )}
                     </div>
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">
-                        Default Store Currency
+                      <label className="block text-xs text-emerald-300 font-semibold mb-1">
+                        Paystack Payment Amount (₦ NGN)
                       </label>
-                      <select
-                        value={pricingDraft.defaultCurrency}
-                        onChange={(e) =>
+                      <input
+                        type="number"
+                        step="1"
+                        min="100"
+                        required
+                        placeholder="44000"
+                        value={pricingDraft.ngnPaymentAmount ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value === '' ? 0 : Number(e.target.value);
+                          const updatedCurrencies = pricingDraft.currencies.map((c) =>
+                            c.code === 'NGN' ? { ...c, customSellingPrice: val > 0 ? val : null } : c
+                          );
                           setPricingDraft({
                             ...pricingDraft,
-                            defaultCurrency: e.target.value as SupportedCurrency,
-                          })
-                        }
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-sm"
-                      >
-                        {pricingDraft.currencies.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.code} ({c.symbol}) — {c.name}
-                          </option>
-                        ))}
-                      </select>
+                            ngnPaymentAmount: val,
+                            currencies: updatedCurrencies,
+                          });
+                        }}
+                        className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 text-white text-sm font-mono focus:outline-none focus:border-emerald-400"
+                      />
                     </div>
                   </div>
 
@@ -570,7 +577,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
                   <div>
                     <p className="text-xs font-bold text-slate-300 mb-2">
-                      Multi-Currency Rates & Exact Price Overrides
+                      Exchange Rate Reference (for NGN-to-USD Profit Estimate & Shipping Conversion)
                     </p>
                     <div className="space-y-2">
                       {pricingDraft.currencies.map((cur, idx) => (
@@ -601,22 +608,39 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                           </div>
                           <div className="col-span-5">
                             <label className="block text-[10px] text-slate-500">
-                              Custom Fixed Price (Optional)
+                              {cur.code === 'NGN'
+                                ? 'Paystack Fixed Price (NGN)'
+                                : cur.code === 'USD'
+                                  ? 'Storefront Price (USD)'
+                                  : 'Custom Override (Optional)'}
                             </label>
                             <input
                               type="number"
                               step="0.01"
                               min="0"
                               placeholder="Auto from rate"
-                              value={cur.customSellingPrice ?? ''}
+                              value={
+                                cur.code === 'NGN'
+                                  ? pricingDraft.ngnPaymentAmount
+                                  : cur.code === 'USD'
+                                    ? pricingDraft.displayPriceUsd
+                                    : cur.customSellingPrice ?? ''
+                              }
                               onChange={(e) => {
+                                const val = e.target.value === '' ? null : Number(e.target.value);
                                 const updated = [...pricingDraft.currencies];
                                 updated[idx] = {
                                   ...cur,
-                                  customSellingPrice:
-                                    e.target.value === '' ? null : Number(e.target.value),
+                                  customSellingPrice: val,
                                 };
-                                setPricingDraft({ ...pricingDraft, currencies: updated });
+                                setPricingDraft({
+                                  ...pricingDraft,
+                                  ngnPaymentAmount:
+                                    cur.code === 'NGN' && val !== null ? val : pricingDraft.ngnPaymentAmount,
+                                  displayPriceUsd:
+                                    cur.code === 'USD' && val !== null ? val : pricingDraft.displayPriceUsd,
+                                  currencies: updated,
+                                });
                               }}
                               className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-white font-mono"
                             />
@@ -730,13 +754,27 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs font-mono">
                     <div className="flex justify-between text-slate-300">
-                      <span>Customer NGN Selling Price:</span>
-                      <span className="text-cyan-300 font-bold">
-                        {sellingNgn > 0 ? `₦${sellingNgn.toLocaleString('en-US')}` : 'Not Set'}
+                      <span>Storefront Display (USD):</span>
+                      <span className="text-white font-bold">
+                        {formatUsd(displayUsd)}{' '}
+                        {originalDisplayUsd > displayUsd && (
+                          <span className="text-slate-400 line-through font-normal">
+                            {formatUsd(originalDisplayUsd)}
+                          </span>
+                        )}
+                        {displayDiscountPct > 0 && (
+                          <span className="text-emerald-400 ml-1.5">({displayDiscountPct}% OFF)</span>
+                        )}
                       </span>
                     </div>
                     <div className="flex justify-between text-slate-300">
-                      <span>Customer Item Price (USD eq.):</span>
+                      <span>Paystack Payment (NGN):</span>
+                      <span className="text-cyan-300 font-bold">
+                        {sellingNgn > 0 ? `${formatNgn(sellingNgn)} NGN` : 'Not Set'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-slate-300">
+                      <span>Paystack NGN (USD eq.):</span>
                       <span className="text-white">${sellingUsd.toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-slate-300">
@@ -858,16 +896,40 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                             : 'Missing Key'}
                       </span>
                     </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                      <span className="text-slate-400">Supabase Service Role</span>
-                      <span className={integrations.supabaseAdminConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                        {integrations.supabaseAdminConfigured ? 'Connected' : 'Local Fallback Active'}
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Supabase Database</span>
+                      <span
+                        className={
+                          integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
+                            ? 'text-emerald-400 font-bold'
+                            : 'text-amber-400 font-bold'
+                        }
+                        title={integrations.supabaseError || undefined}
+                      >
+                        {!integrations.supabaseAdminConfigured
+                          ? 'Local Fallback Active'
+                          : integrations.supabaseSchemaReady
+                            ? 'Connected & Ready'
+                            : 'Schema Setup Needed'}
                       </span>
                     </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                       <span className="text-slate-400">Email Provider</span>
-                      <span className={integrations.emailConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                        {integrations.emailConfigured ? integrations.emailProvider.toUpperCase() : 'Set RESEND/SMTP Env'}
+                      <span
+                        className={
+                          integrations.emailConfigured && !integrations.emailDomainWarning
+                            ? 'text-emerald-400 font-bold'
+                            : 'text-amber-400 font-bold'
+                        }
+                        title={integrations.emailDomainWarning || undefined}
+                      >
+                        {!integrations.emailConfigured
+                          ? 'Set EMAIL_FROM / RESEND Key'
+                          : integrations.emailTestingMode
+                            ? 'RESEND (Testing Only)'
+                            : integrations.emailDomainWarning
+                              ? `${integrations.emailProvider.toUpperCase()} (Verify Domain)`
+                              : integrations.emailProvider.toUpperCase()}
                       </span>
                     </div>
                   </div>

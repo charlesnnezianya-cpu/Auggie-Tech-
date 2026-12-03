@@ -771,10 +771,13 @@ class CJTokenManager {
     }
 
     const token = await this.getAccessToken();
+    const envPayType = Number((process.env.CJ_PAY_TYPE || '').trim());
     const payType =
-      typeof params.payType === 'number'
+      typeof params.payType === 'number' && (params.payType === 2 || params.payType === 3)
         ? params.payType
-        : Number(process.env.CJ_PAY_TYPE) || 3;
+        : envPayType === 2 || envPayType === 3
+          ? envPayType
+          : 3;
 
     const orderPayload = {
       orderNumber: params.orderNumber,

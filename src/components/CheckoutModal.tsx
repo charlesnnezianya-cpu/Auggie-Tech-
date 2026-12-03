@@ -19,11 +19,15 @@ import {
 } from '../types';
 import { InternationalPhoneInput } from './InternationalPhoneInput';
 import { WORLD_COUNTRIES, Country } from '../data/countries';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
-  computeSellingPriceInCurrency,
+  computeDiscountPercent,
   convertUsdToCurrency,
   formatMoney,
+  formatNgn,
+  formatUsd,
+  getDisplayPriceUsd,
+  getNgnPaymentAmount,
+  getOriginalDisplayPriceUsd,
   isPriceConfigured,
 } from '../lib/currency';
 import { safeFetchJson } from '../lib/safeFetch';
@@ -150,7 +154,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             countryCode: destinationCode,
             optionId: activeVariant?.optionId || 'opt-0',
             quantity,
-            currency,
+            currency: 'USD',
           }),
         });
         if (!cancelled && ok && Array.isArray(data?.options)) {
@@ -170,31 +174,32 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, destinationCode, activeVariant?.optionId, quantity, currency]);
+  }, [isOpen, destinationCode, activeVariant?.optionId, quantity]);
 
   if (!isOpen) return null;
 
-  const displayPriceConfigured = isPriceConfigured(pricing, currency);
-  const unitPrice = computeSellingPriceInCurrency(pricing, currency);
+  // Storefront & Checkout Details Display (Fixed USD — never auto-converted to NGN)
+  const unitDisplayUsd = getDisplayPriceUsd(pricing);
+  const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
+  const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
+  const displayPriceConfigured = unitDisplayUsd > 0;
   const selectedShipping = shippingOptions[selectedShippingIdx] || shippingOptions[0] || null;
-  const shippingCost = selectedShipping ? selectedShipping.shippingCost : 0;
-  const subtotal = unitPrice * quantity;
-  const displayTotal =
-    currency === 'NGN'
-      ? Math.round(subtotal + shippingCost)
-      : Number((subtotal + shippingCost).toFixed(2));
+  const shippingCostUsd = selectedShipping ? selectedShipping.shippingCostUsd : 0;
+  const subtotalUsd = Number((unitDisplayUsd * quantity).toFixed(2));
+  const originalSubtotalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
+  const displayTotalUsd = Number((subtotalUsd + shippingCostUsd).toFixed(2));
 
-  // Paystack checkout transaction currency (enforced NGN in Test Mode)
+  // Paystack Payment Stage (Fixed NGN payment amount enforced server-side)
   const txCurrency: SupportedCurrency = paystackConfig.currency || 'NGN';
   const txPriceConfigured = isPriceConfigured(pricing, txCurrency);
-  const txUnitPrice = computeSellingPriceInCurrency(pricing, txCurrency);
+  const txUnitPrice = getNgnPaymentAmount(pricing);
   const txShippingCost = selectedShipping
     ? convertUsdToCurrency(selectedShipping.shippingCostUsd, pricing, txCurrency)
     : 0;
   const txTotal =
     txCurrency === 'NGN'
       ? Math.round(txUnitPrice * quantity + txShippingCost)
-      : Number((txUnitPrice * quantity + txShippingCost).toFixed(2));
+      : Number((unitDisplayUsd * quantity + shippingCostUsd).toFixed(2));
 
   const productThumb =
     activeVariant?.image ||
@@ -208,44 +213,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
   };
 
-  const syncOptionalSupabaseMirror = async (verifiedData: any, fullPhoneNumber: string) => {
-    if (
-      !verifiedData.supabaseSynced &&
-      !verifiedData.deduplicated &&
-      isSupabaseConfigured()
-    ) {
-      const { error } = await supabase.from('orders').insert([
-        {
-          order_ref: verifiedData.orderRef,
-          customer_name: formData.fullName.trim(),
-          email: formData.email.trim(),
-          phone: fullPhoneNumber,
-          address: formData.address.trim(),
-          city: formData.city.trim(),
-          state: formData.state.trim(),
-          country: formData.country,
-          postal_code: formData.postalCode.trim(),
-          product_name: cjProduct?.name || product.name,
-          quantity,
-          unit_price: verifiedData.unitPrice ?? txUnitPrice,
-          total_amount: verifiedData.totalAmount ?? txTotal,
-          currency: verifiedData.currency || txCurrency,
-          status: verifiedData.status || 'confirmed',
-          payment_status: 'paid',
-          payment_provider: 'paystack',
-          payment_reference: verifiedData.paymentReference,
-          payment_mode: verifiedData.paymentMode || 'test',
-        },
-      ]);
-      if (error && !error.message.includes('duplicate key')) {
-        console.warn('Supabase client sync notice:', error.message);
-      }
-    }
-  };
-
   const verifyPaymentOnBackend = async (
     reference: string,
-    fullPhoneNumber: string,
     cancelled = false
   ) => {
     setPaymentPhase('verifying');
@@ -281,8 +250,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setPaymentPhase('idle');
         return;
       }
-
-      await syncOptionalSupabaseMirror(verifyData, fullPhoneNumber);
 
       setOrderRef(verifyData.orderRef);
       setPaymentReference(verifyData.paymentReference || reference);
@@ -382,10 +349,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
       popup.resumeTransaction(initData.accessCode, {
         onSuccess: (transaction) => {
-          verifyPaymentOnBackend(transaction?.reference || reference, fullPhoneNumber, false);
+          verifyPaymentOnBackend(transaction?.reference || reference, false);
         },
         onCancel: () => {
-          verifyPaymentOnBackend(reference, fullPhoneNumber, true);
+          verifyPaymentOnBackend(reference, true);
         },
         onError: (err) => {
           setIdempotencyKey(generateIdempotencyKey());
@@ -457,19 +424,34 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <span>
                       Qty: <strong className="text-cyan-400 font-mono">{quantity}</strong>
                     </span>
-                    <span>
-                      Unit:{' '}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span>Unit:</span>
                       <strong className="text-white font-mono">
-                        {displayPriceConfigured ? formatMoney(unitPrice, pricing, currency) : 'Price Pending'}
+                        {displayPriceConfigured ? formatUsd(unitDisplayUsd) : 'Price Pending'}
                       </strong>
-                    </span>
+                      {displayPriceConfigured && unitOriginalUsd > unitDisplayUsd && (
+                        <span className="text-slate-400 line-through font-mono text-[11px]">
+                          {formatUsd(unitOriginalUsd)}
+                        </span>
+                      )}
+                      {discountPercent > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider">
+                          {discountPercent}% OFF
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
                   <span className="text-[10px] text-slate-400 block">Subtotal</span>
-                  <span className="text-white font-black font-mono text-base">
-                    {displayPriceConfigured ? formatMoney(subtotal, pricing, currency) : 'Price Pending'}
+                  <span className="text-white font-black font-mono text-base block">
+                    {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Price Pending'}
                   </span>
+                  {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
+                    <span className="text-[11px] text-slate-400 line-through font-mono block">
+                      {formatUsd(originalSubtotalUsd)}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -663,9 +645,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           </div>
                         </div>
                         <span className="font-mono font-bold text-cyan-300 shrink-0">
-                          {opt.shippingCost === 0
+                          {opt.shippingCostUsd === 0
                             ? 'Free'
-                            : formatMoney(opt.shippingCost, pricing, currency)}
+                            : formatUsd(opt.shippingCostUsd)}
                         </span>
                       </label>
                     ))}
@@ -686,23 +668,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               )}
 
-              {/* Paystack Pay Now Bar */}
+              {/* Paystack Payment Stage */}
               <div className="pt-4 border-t border-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <span className="text-xs text-slate-400 block">
-                    Order Total ({currency}) {shippingCost > 0 ? 'incl. shipping' : ''}
-                  </span>
-                  <span className="text-2xl font-black text-white font-mono">
-                    {displayPriceConfigured ? formatMoney(displayTotal, pricing, currency) : 'Price Pending'}
-                  </span>
-                  {currency !== txCurrency && txPriceConfigured && (
-                    <span className="block text-[11px] text-cyan-400 font-mono mt-0.5">
-                      Paystack Checkout ({txCurrency}): {formatMoney(txTotal, pricing, txCurrency)}
+                  <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
+                    <span>
+                      Order Summary ({currency}):{' '}
+                      <strong className="text-slate-200 font-mono">
+                        {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price Pending'}
+                      </strong>
                     </span>
-                  )}
+                    {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
+                      <span className="text-slate-500 line-through font-mono">
+                        {formatUsd(originalSubtotalUsd)}
+                      </span>
+                    )}
+                    {discountPercent > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider">
+                        {discountPercent}% OFF
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-white font-mono tracking-tight">
+                    {txPriceConfigured
+                      ? `Total to Pay: ${txCurrency === 'NGN' ? `${formatNgn(txTotal)} NGN` : formatUsd(txTotal)}`
+                      : 'Price Pending'}
+                  </div>
                   <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 mt-1">
                     <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                    Secured by Paystack {paystackConfig.testMode ? '(Test Mode)' : ''} · Order created after verification
+                    Paystack Checkout ({txCurrency}){paystackConfig.testMode ? ' · Test Mode' : ''} · Order created after verification
                   </span>
                 </div>
 
@@ -734,7 +728,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ) : (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>PAY NOW · {formatMoney(txTotal, pricing, txCurrency)}</span>
+                      <span>
+                        PAY NOW · {txCurrency === 'NGN' ? `${formatNgn(txTotal)} NGN` : formatUsd(txTotal)}
+                      </span>
                     </>
                   )}
                 </button>
@@ -774,7 +770,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div className="flex justify-between text-slate-400">
                 <span>Paid Total:</span>
                 <span className="text-emerald-300 font-bold">
-                  {formatMoney(confirmedTotalNgn, pricing, confirmedCurrency)}
+                  {confirmedCurrency === 'NGN'
+                    ? `${formatNgn(confirmedTotalNgn)} NGN`
+                    : formatMoney(confirmedTotalNgn, pricing, confirmedCurrency)}
                 </span>
               </div>
               <div className="flex justify-between text-slate-400">

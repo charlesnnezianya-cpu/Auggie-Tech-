@@ -103,28 +103,27 @@ ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
 -- Drop old policies cleanly if re-running script
 DROP POLICY IF EXISTS "Allow public customer order creation" ON public.orders;
 DROP POLICY IF EXISTS "Allow admin read access on orders" ON public.orders;
+DROP POLICY IF EXISTS "Service role full access on orders" ON public.orders;
 
--- Allow public customers to submit new orders at checkout (no public reads/updates/deletes)
-CREATE POLICY "Allow public customer order creation"
-ON public.orders
-FOR INSERT
-TO public
-WITH CHECK (true);
-
--- Restrict reading/updating orders exclusively to authenticated admins / service role
+-- Orders are created and updated strictly server-side via SUPABASE_SERVICE_ROLE_KEY
+-- after Paystack payment verification (service_role bypasses RLS automatically).
+-- Public anon clients have zero direct read/write access to orders, payments, or settings.
 CREATE POLICY "Allow admin read access on orders"
 ON public.orders
 FOR SELECT
-TO authenticated
+TO service_role
 USING (true);
 
--- 6. Seed Default Store Selling Price (₦44,000 NGN, editable anytime in Admin Dashboard)
+-- 6. Seed Default Store Selling Price ($31.50 USD display / $50.00 original / ₦44,000 NGN Paystack, editable anytime in Admin Dashboard)
 INSERT INTO public.store_settings (key, value)
 VALUES (
   'pricing_config',
   '{
-    "baseSellingPriceUsd": 27.5,
-    "defaultCurrency": "NGN",
+    "displayPriceUsd": 31.5,
+    "originalDisplayPriceUsd": 50.0,
+    "ngnPaymentAmount": 44000,
+    "baseSellingPriceUsd": 31.5,
+    "defaultCurrency": "USD",
     "nigeriaShippingFeeUsd": 0,
     "internationalShippingFeeUsd": 0,
     "shippingPricingMode": "flat",
@@ -133,7 +132,7 @@ VALUES (
     "paymentFeeFixedUsd": 0.3,
     "currencies": [
       { "code": "NGN", "symbol": "₦", "name": "Nigerian Naira", "exchangeRateFromUsd": 1600, "customSellingPrice": 44000 },
-      { "code": "USD", "symbol": "$", "name": "US Dollar", "exchangeRateFromUsd": 1, "customSellingPrice": null },
+      { "code": "USD", "symbol": "$", "name": "US Dollar", "exchangeRateFromUsd": 1, "customSellingPrice": 31.5 },
       { "code": "GBP", "symbol": "£", "name": "British Pound", "exchangeRateFromUsd": 0.79, "customSellingPrice": null },
       { "code": "EUR", "symbol": "€", "name": "Euro", "exchangeRateFromUsd": 0.92, "customSellingPrice": null },
       { "code": "CAD", "symbol": "CA$", "name": "Canadian Dollar", "exchangeRateFromUsd": 1.39, "customSellingPrice": null }

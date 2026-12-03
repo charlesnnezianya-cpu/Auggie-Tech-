@@ -14,6 +14,9 @@ export interface CurrencyConfig {
 }
 
 export interface PricingConfig {
+  displayPriceUsd: number;
+  originalDisplayPriceUsd: number;
+  ngnPaymentAmount: number;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;
@@ -27,6 +30,9 @@ export interface PricingConfig {
 }
 
 export interface PublicPricingConfig {
+  displayPriceUsd: number;
+  originalDisplayPriceUsd: number;
+  ngnPaymentAmount: number;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;
@@ -120,8 +126,11 @@ export interface PaymentTransactionRecord {
 }
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
-  baseSellingPriceUsd: 27.5,
-  defaultCurrency: 'NGN',
+  displayPriceUsd: 31.5,
+  originalDisplayPriceUsd: 50.0,
+  ngnPaymentAmount: 44000,
+  baseSellingPriceUsd: 31.5,
+  defaultCurrency: 'USD',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
   shippingPricingMode: 'flat',
@@ -130,7 +139,7 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   paymentFeeFixedUsd: 0.3,
   currencies: [
     { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: 44000 },
-    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: null },
+    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 31.5 },
     { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.79, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },
     { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', exchangeRateFromUsd: 1.39, customSellingPrice: null },
@@ -168,6 +177,50 @@ export function isSupabaseAdminConfigured(): boolean {
   return Boolean(getSupabaseAdmin());
 }
 
+export async function checkSupabaseHealth(): Promise<{
+  configured: boolean;
+  schemaReady: boolean;
+  missingTables: string[];
+  error: string | null;
+}> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    return {
+      configured: false,
+      schemaReady: false,
+      missingTables: [],
+      error: 'VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.',
+    };
+  }
+
+  const tables = ['orders', 'order_notifications', 'store_settings', 'payment_transactions'];
+  const missingTables: string[] = [];
+  let lastError: string | null = null;
+
+  for (const table of tables) {
+    try {
+      const { error } = await sb.from(table).select('*').limit(1);
+      if (error) {
+        missingTables.push(table);
+        lastError = error.message;
+      }
+    } catch (err: any) {
+      missingTables.push(table);
+      lastError = err?.message || `Failed querying ${table}`;
+    }
+  }
+
+  return {
+    configured: true,
+    schemaReady: missingTables.length === 0,
+    missingTables,
+    error:
+      missingTables.length > 0
+        ? `Missing Supabase tables (${missingTables.join(', ')}). Run supabase-schema.sql in your Supabase SQL Editor.`
+        : lastError,
+  };
+}
+
 function loadLocalState(): PersistedState {
   try {
     if (fs.existsSync(LOCAL_STATE_PATH)) {
@@ -203,6 +256,9 @@ function saveLocalState(state: PersistedState): void {
 
 export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
   return {
+    displayPriceUsd: config.displayPriceUsd,
+    originalDisplayPriceUsd: config.originalDisplayPriceUsd,
+    ngnPaymentAmount: config.ngnPaymentAmount,
     baseSellingPriceUsd: config.baseSellingPriceUsd,
     defaultCurrency: config.defaultCurrency,
     nigeriaShippingFeeUsd: config.nigeriaShippingFeeUsd,
@@ -214,6 +270,20 @@ export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
 }
 
 function hasAnyConfiguredSellingPrice(config: Partial<PricingConfig>): boolean {
+  if (
+    typeof config.displayPriceUsd === 'number' &&
+    Number.isFinite(config.displayPriceUsd) &&
+    config.displayPriceUsd > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof config.ngnPaymentAmount === 'number' &&
+    Number.isFinite(config.ngnPaymentAmount) &&
+    config.ngnPaymentAmount > 0
+  ) {
+    return true;
+  }
   if (
     typeof config.baseSellingPriceUsd === 'number' &&
     Number.isFinite(config.baseSellingPriceUsd) &&
@@ -238,11 +308,73 @@ function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
     config.currencies.every(
       (c) => c.customSellingPrice === null || c.customSellingPrice === undefined
     );
-  return (
+  const isVeryOldDefault =
     config.baseSellingPriceUsd === 79.99 &&
     (!config.defaultCurrency || config.defaultCurrency === 'USD') &&
-    noCustomOverrides
-  );
+    noCustomOverrides;
+
+  // Migrate previous pre-USD-display seed (baseSellingPriceUsd: 27.5, defaultCurrency: 'NGN', without displayPriceUsd)
+  const isPreviousNgnSeed =
+    config.displayPriceUsd === undefined &&
+    config.originalDisplayPriceUsd === undefined &&
+    config.baseSellingPriceUsd === 27.5 &&
+    config.defaultCurrency === 'NGN';
+
+  return isVeryOldDefault || isPreviousNgnSeed;
+}
+
+function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
+  const baseCurrencies = Array.isArray(stored.currencies) && stored.currencies.length > 0
+    ? stored.currencies
+    : DEFAULT_PRICING_CONFIG.currencies;
+
+  const ngnEntry = baseCurrencies.find((c) => c.code === 'NGN');
+  const resolvedNgn =
+    typeof stored.ngnPaymentAmount === 'number' &&
+    Number.isFinite(stored.ngnPaymentAmount) &&
+    stored.ngnPaymentAmount > 0
+      ? Math.round(stored.ngnPaymentAmount)
+      : typeof ngnEntry?.customSellingPrice === 'number' &&
+          Number.isFinite(ngnEntry.customSellingPrice) &&
+          ngnEntry.customSellingPrice > 0
+        ? Math.round(ngnEntry.customSellingPrice)
+        : DEFAULT_PRICING_CONFIG.ngnPaymentAmount;
+
+  const usdEntry = baseCurrencies.find((c) => c.code === 'USD');
+  const resolvedDisplayUsd =
+    typeof stored.displayPriceUsd === 'number' &&
+    Number.isFinite(stored.displayPriceUsd) &&
+    stored.displayPriceUsd > 0
+      ? Number(stored.displayPriceUsd.toFixed(2))
+      : typeof usdEntry?.customSellingPrice === 'number' &&
+          Number.isFinite(usdEntry.customSellingPrice) &&
+          usdEntry.customSellingPrice > 0
+        ? Number(usdEntry.customSellingPrice.toFixed(2))
+        : DEFAULT_PRICING_CONFIG.displayPriceUsd;
+
+  const resolvedOriginalUsd =
+    typeof stored.originalDisplayPriceUsd === 'number' &&
+    Number.isFinite(stored.originalDisplayPriceUsd) &&
+    stored.originalDisplayPriceUsd > 0
+      ? Number(stored.originalDisplayPriceUsd.toFixed(2))
+      : DEFAULT_PRICING_CONFIG.originalDisplayPriceUsd;
+
+  const normalizedCurrencies = baseCurrencies.map((c) => {
+    if (c.code === 'NGN') return { ...c, customSellingPrice: resolvedNgn };
+    if (c.code === 'USD') return { ...c, customSellingPrice: resolvedDisplayUsd };
+    return c;
+  });
+
+  return {
+    ...DEFAULT_PRICING_CONFIG,
+    ...stored,
+    displayPriceUsd: resolvedDisplayUsd,
+    originalDisplayPriceUsd: resolvedOriginalUsd,
+    ngnPaymentAmount: resolvedNgn,
+    baseSellingPriceUsd: resolvedDisplayUsd,
+    defaultCurrency: 'USD',
+    currencies: normalizedCurrencies,
+  };
 }
 
 export async function getPricingConfig(): Promise<PricingConfig> {
@@ -257,11 +389,11 @@ export async function getPricingConfig(): Promise<PricingConfig> {
       if (!error && data?.value) {
         const stored = data.value as Partial<PricingConfig>;
         if (hasAnyConfiguredSellingPrice(stored) && !isLegacyDefaultPricing(stored)) {
-          return { ...DEFAULT_PRICING_CONFIG, ...stored };
+          return normalizeStoredPricing(stored);
         }
       }
       if (!error) {
-        // Persist initial ₦44,000 NGN store pricing in Supabase if unconfigured or legacy 79.99 default
+        // Persist initial $31.50 USD display / ₦44,000 NGN Paystack store pricing in Supabase
         const seeded = { ...DEFAULT_PRICING_CONFIG, updatedAt: new Date().toISOString() };
         await sb.from('store_settings').upsert({
           key: 'pricing_config',
@@ -285,51 +417,83 @@ export async function getPricingConfig(): Promise<PricingConfig> {
     saveLocalState(state);
     return seeded;
   }
-  return localPricing;
+  return normalizeStoredPricing(localPricing);
 }
 
 export async function updatePricingConfig(next: Partial<PricingConfig>): Promise<PricingConfig> {
   const current = await getPricingConfig();
-  const hasBaseUsd = Object.prototype.hasOwnProperty.call(next, 'baseSellingPriceUsd');
-  const nextBaseUsd = hasBaseUsd
-    ? typeof next.baseSellingPriceUsd === 'number' &&
-      Number.isFinite(next.baseSellingPriceUsd) &&
-      next.baseSellingPriceUsd > 0
-      ? Number(next.baseSellingPriceUsd.toFixed(2))
-      : null
-    : current.baseSellingPriceUsd;
+
+  const nextDisplayUsd =
+    typeof next.displayPriceUsd === 'number' &&
+    Number.isFinite(next.displayPriceUsd) &&
+    next.displayPriceUsd > 0
+      ? Number(next.displayPriceUsd.toFixed(2))
+      : typeof next.baseSellingPriceUsd === 'number' &&
+          Number.isFinite(next.baseSellingPriceUsd) &&
+          next.baseSellingPriceUsd > 0
+        ? Number(next.baseSellingPriceUsd.toFixed(2))
+        : current.displayPriceUsd;
+
+  const nextOriginalUsd =
+    typeof next.originalDisplayPriceUsd === 'number' &&
+    Number.isFinite(next.originalDisplayPriceUsd) &&
+    next.originalDisplayPriceUsd > 0
+      ? Number(next.originalDisplayPriceUsd.toFixed(2))
+      : current.originalDisplayPriceUsd;
+
+  const ngnFromCurrencies = Array.isArray(next.currencies)
+    ? next.currencies.find((c) => c.code === 'NGN')?.customSellingPrice
+    : undefined;
+
+  const nextNgnAmount =
+    typeof next.ngnPaymentAmount === 'number' &&
+    Number.isFinite(next.ngnPaymentAmount) &&
+    next.ngnPaymentAmount > 0
+      ? Math.round(next.ngnPaymentAmount)
+      : typeof ngnFromCurrencies === 'number' &&
+          Number.isFinite(ngnFromCurrencies) &&
+          ngnFromCurrencies > 0
+        ? Math.round(ngnFromCurrencies)
+        : current.ngnPaymentAmount;
 
   const sanitizedCurrencies =
-    Array.isArray(next.currencies) && next.currencies.length > 0
-      ? next.currencies.map((c) => {
-          const fallback =
-            current.currencies.find((cur) => cur.code === c.code) || c;
-          const rate =
-            typeof c.exchangeRateFromUsd === 'number' &&
-            Number.isFinite(c.exchangeRateFromUsd) &&
-            c.exchangeRateFromUsd > 0
-              ? Number(c.exchangeRateFromUsd)
-              : fallback.exchangeRateFromUsd || 1;
-          const custom =
-            typeof c.customSellingPrice === 'number' &&
-            Number.isFinite(c.customSellingPrice) &&
-            c.customSellingPrice > 0
-              ? Number(c.customSellingPrice.toFixed(2))
-              : null;
-          return {
-            code: c.code,
-            symbol: c.symbol || fallback.symbol,
-            name: c.name || fallback.name,
-            exchangeRateFromUsd: rate,
-            customSellingPrice: custom,
-          };
-        })
-      : current.currencies;
+    (Array.isArray(next.currencies) && next.currencies.length > 0
+      ? next.currencies
+      : current.currencies
+    ).map((c) => {
+      const fallback =
+        current.currencies.find((cur) => cur.code === c.code) || c;
+      const rate =
+        typeof c.exchangeRateFromUsd === 'number' &&
+        Number.isFinite(c.exchangeRateFromUsd) &&
+        c.exchangeRateFromUsd > 0
+          ? Number(c.exchangeRateFromUsd)
+          : fallback.exchangeRateFromUsd || 1;
+      let custom =
+        typeof c.customSellingPrice === 'number' &&
+        Number.isFinite(c.customSellingPrice) &&
+        c.customSellingPrice > 0
+          ? Number(c.customSellingPrice.toFixed(2))
+          : null;
+      if (c.code === 'NGN') custom = nextNgnAmount;
+      if (c.code === 'USD') custom = nextDisplayUsd;
+      return {
+        code: c.code,
+        symbol: c.symbol || fallback.symbol,
+        name: c.name || fallback.name,
+        exchangeRateFromUsd: rate,
+        customSellingPrice: custom,
+      };
+    });
 
   const merged: PricingConfig = {
     ...current,
     ...next,
-    baseSellingPriceUsd: nextBaseUsd,
+    displayPriceUsd: nextDisplayUsd,
+    originalDisplayPriceUsd: nextOriginalUsd,
+    ngnPaymentAmount: nextNgnAmount,
+    baseSellingPriceUsd: nextDisplayUsd,
+    defaultCurrency: 'USD',
     nigeriaShippingFeeUsd:
       typeof next.nigeriaShippingFeeUsd === 'number' &&
       Number.isFinite(next.nigeriaShippingFeeUsd) &&

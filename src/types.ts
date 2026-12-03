@@ -9,6 +9,9 @@ export interface CurrencyConfig {
 }
 
 export interface PublicPricingConfig {
+  displayPriceUsd: number;
+  originalDisplayPriceUsd: number;
+  ngnPaymentAmount: number;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;
