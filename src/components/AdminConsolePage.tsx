@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Lock,
   DollarSign,
@@ -14,6 +14,12 @@ import {
   ArrowLeft,
   LogOut,
   CreditCard,
+  Bell,
+  Eye,
+  X,
+  Check,
+  Receipt,
+  Volume2,
 } from 'lucide-react';
 import { PublicPricingConfig } from '../types';
 import { computeDiscountPercent, formatNgn, formatUsd } from '../lib/currency';
@@ -53,8 +59,120 @@ interface AdminCJFreight {
   logisticAging: string;
 }
 
+interface OrderKpiStats {
+  totalOrders: number;
+  newOrders: number;
+  paidOrders: number;
+  failedPayments: number;
+  awaitingSupplierPayment: number;
+  supplierProcessing: number;
+  shipped: number;
+  delivered: number;
+  failedFulfilment: number;
+}
+
+interface AdminNotificationItem {
+  id: string;
+  notification_key: string;
+  event_type: string;
+  severity: 'info' | 'success' | 'warning' | 'error';
+  order_ref?: string | null;
+  title: string;
+  message: string;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+interface PaymentTransactionItem {
+  payment_reference: string;
+  order_ref?: string | null;
+  email: string;
+  amount_kobo: number;
+  currency: string;
+  payment_mode: string;
+  payment_status: string;
+  channel?: string | null;
+  gateway_response?: string | null;
+  paid_at?: string | null;
+  updated_at: string;
+}
+
 interface AdminConsolePageProps {
   onExitAdmin: () => void;
+}
+
+const SUPPLIER_PAYMENT_LABELS: Record<
+  string,
+  { label: string; className: string }
+> = {
+  not_dispatched: {
+    label: 'Not Dispatched',
+    className: 'bg-slate-900 border-slate-700 text-slate-400',
+  },
+  awaiting_supplier_payment: {
+    label: 'Awaiting Supplier Payment',
+    className: 'bg-amber-500/15 border-amber-400/40 text-amber-300',
+  },
+  supplier_payment_processing: {
+    label: 'Supplier Payment Processing',
+    className: 'bg-blue-500/15 border-blue-400/40 text-blue-300',
+  },
+  supplier_payment_confirmed: {
+    label: 'Supplier Payment Confirmed',
+    className: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300',
+  },
+  supplier_payment_failed: {
+    label: 'Supplier Payment Failed',
+    className: 'bg-rose-500/15 border-rose-400/40 text-rose-300',
+  },
+  supplier_order_processing: {
+    label: 'Supplier Order Processing',
+    className: 'bg-cyan-500/15 border-cyan-400/40 text-cyan-300',
+  },
+};
+
+function getSupplierStatusMeta(ord: any) {
+  const key =
+    ord.cj_payment_status ||
+    (ord.cj_order_status === 'PAID'
+      ? 'supplier_payment_confirmed'
+      : ord.cj_order_id
+        ? 'awaiting_supplier_payment'
+        : 'not_dispatched');
+  return SUPPLIER_PAYMENT_LABELS[key] || SUPPLIER_PAYMENT_LABELS.not_dispatched;
+}
+
+function getOrderSupplierDueUsd(ord: any): number {
+  const unit = Number(ord.supplier_cost_usd || 15.77);
+  const qty = Math.max(1, Number(ord.quantity) || 1);
+  const ship = Number(ord.supplier_shipping_cost_usd || 0);
+  return Number((unit * qty + ship).toFixed(2));
+}
+
+function playAdminAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const playTone = (freq: number, start: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.06, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + duration);
+    };
+    playTone(880, now, 0.12);
+    playTone(1174.66, now + 0.13, 0.18);
+  } catch {
+    // Ignore browser autoplay restrictions
+  }
 }
 
 export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin }) => {
@@ -65,9 +183,15 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'pricing' | 'product' | 'orders'>('pricing');
+  const [activeTab, setActiveTab] = useState<
+    'orders' | 'pricing' | 'product' | 'payments' | 'alerts'
+  >('orders');
+  const [orderFilter, setOrderFilter] = useState<
+    'all' | 'paid' | 'awaiting_supplier' | 'processing' | 'shipped' | 'delivered' | 'issues'
+  >('all');
   const [loadingDash, setLoadingDash] = useState(false);
   const [savingPricing, setSavingPricing] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [pricingDraft, setPricingDraft] = useState<AdminPricingConfig | null>(null);
@@ -75,13 +199,23 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [cjNigeriaFreight, setCjNigeriaFreight] = useState<AdminCJFreight[]>([]);
   const [cjIntlFreight, setCjIntlFreight] = useState<AdminCJFreight[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
+  const [orderStats, setOrderStats] = useState<OrderKpiStats | null>(null);
+  const [paymentTransactions, setPaymentTransactions] = useState<PaymentTransactionItem[]>([]);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [adminNotifications, setAdminNotifications] = useState<AdminNotificationItem[]>([]);
+  const [unreadAlertsCount, setUnreadAlertsCount] = useState<number>(0);
   const [integrations, setIntegrations] = useState<any>(null);
   const [cjBalance, setCjBalance] = useState<{ amount?: number; currency?: string } | null>(null);
 
   const [profitRegion, setProfitRegion] = useState<'NG' | 'INTL'>('NG');
   const [selectedCourierIdx, setSelectedCourierIdx] = useState(0);
   const [actionBusyRef, setActionBusyRef] = useState<string | null>(null);
+  const [selectedOrderModal, setSelectedOrderModal] = useState<any | null>(null);
+  const [browserAlertPerm, setBrowserAlertPerm] = useState<string>(
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+
+  const prevUnreadCountRef = useRef<number | null>(null);
 
   const fetchAuthStatus = useCallback(async () => {
     try {
@@ -92,10 +226,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     }
   }, []);
 
-  const loadDashboard = useCallback(async (token: string) => {
+  const loadDashboard = useCallback(async (token: string, silent = false) => {
     if (!token) return;
-    setLoadingDash(true);
-    setFeedbackMsg(null);
+    if (!silent) {
+      setLoadingDash(true);
+      setFeedbackMsg(null);
+    }
     try {
       const result = await safeFetchJson<any>('/api/admin/dashboard', {
         headers: { Authorization: `Bearer ${token}` },
@@ -114,12 +250,20 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setCjIntlFreight(data.cjIntlFreight || []);
       setCjBalance(data.cjBalance || null);
       setOrders(data.orders || []);
+      setOrderStats(data.orderStats || null);
+      setPaymentTransactions(data.paymentTransactions || []);
       setNotifications(data.notifications || []);
+      setAdminNotifications(data.adminNotifications || []);
+      const nextUnread = Number(data.unreadAdminAlertsCount || 0);
+      setUnreadAlertsCount(nextUnread);
+      prevUnreadCountRef.current = nextUnread;
       setIntegrations(data.integrations || null);
     } catch (err: any) {
-      setFeedbackMsg({ type: 'error', text: err.message || 'Failed loading dashboard data.' });
+      if (!silent) {
+        setFeedbackMsg({ type: 'error', text: err.message || 'Failed loading dashboard data.' });
+      }
     } finally {
-      setLoadingDash(false);
+      if (!silent) setLoadingDash(false);
     }
   }, []);
 
@@ -130,6 +274,50 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       loadDashboard(adminToken);
     }
   }, [adminToken, fetchAuthStatus, loadDashboard]);
+
+  // Live polling for persistent admin alerts & new paid orders (every 12s)
+  useEffect(() => {
+    if (!adminToken) return;
+    const interval = setInterval(async () => {
+      try {
+        const res = await safeFetchJson<any>('/api/admin/notifications', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        if (res.status === 401) {
+          setAdminToken('');
+          return;
+        }
+        if (res.ok && res.data) {
+          const nextList: AdminNotificationItem[] = res.data.notifications || [];
+          const nextUnread = Number(res.data.unreadCount || 0);
+          setAdminNotifications(nextList);
+          setUnreadAlertsCount(nextUnread);
+
+          if (prevUnreadCountRef.current !== null && nextUnread > prevUnreadCountRef.current) {
+            playAdminAlertChime();
+            const newestUnread = nextList.find((n) => !n.is_read);
+            if (
+              newestUnread &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                new Notification(newestUnread.title, { body: newestUnread.message });
+              } catch {
+                // ignore
+              }
+            }
+            loadDashboard(adminToken, true);
+          }
+          prevUnreadCountRef.current = nextUnread;
+        }
+      } catch {
+        // silent poll failure
+      }
+    }, 12000);
+
+    return () => clearInterval(interval);
+  }, [adminToken, loadDashboard]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,6 +405,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         body: JSON.stringify(body),
       });
       if (!result.ok || !result.data) {
+        await loadDashboard(adminToken, true);
         throw new Error(result.error || 'Action failed');
       }
       const data = result.data;
@@ -227,16 +416,82 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
           action === 'sync_tracking'
             ? `Tracking synced for ${orderRef}.`
             : action === 'dispatch_cj'
-              ? `Order ${orderRef} successfully dispatched to CJdropshipping (CJ Order ID: ${data.cjOrderId || 'Created'}).`
+              ? `Order ${orderRef} dispatched to CJdropshipping (CJ Order ID: ${data.cjOrderId || 'Created'}).`
               : action === 'pay_cj_balance'
-                ? `Order ${orderRef} successfully paid with CJ Wallet balance!`
+                ? data.alreadyPaid
+                  ? `Order ${orderRef} supplier payment was already confirmed.`
+                  : `Order ${orderRef} supplier payment completed via CJ Wallet!`
                 : `Order ${orderRef} confirmed${action === 'confirm_dispatch' ? ' and dispatched to CJ' : ''}.`,
       });
-      await loadDashboard(adminToken);
+      await loadDashboard(adminToken, true);
+      if (selectedOrderModal?.order_ref === orderRef && data.order) {
+        setSelectedOrderModal(data.order);
+      }
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err.message || 'Order action failed' });
     } finally {
       setActionBusyRef(null);
+    }
+  };
+
+  const handleMarkNotificationsRead = async (id?: string, all = false) => {
+    if (!adminToken) return;
+    try {
+      const res = await safeFetchJson<any>('/api/admin/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ id, all }),
+      });
+      if (res.ok && res.data) {
+        setAdminNotifications(res.data.notifications || []);
+        const nextUnread = Number(res.data.unreadCount || 0);
+        setUnreadAlertsCount(nextUnread);
+        prevUnreadCountRef.current = nextUnread;
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSendTestAdminEmail = async () => {
+    if (!adminToken) return;
+    setSendingTestEmail(true);
+    setFeedbackMsg(null);
+    try {
+      const res = await safeFetchJson<any>('/api/admin/email/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (!res.ok || !res.data?.sent) {
+        throw new Error(res.error || 'Failed to send test email.');
+      }
+      setFeedbackMsg({
+        type: 'success',
+        text: `Test email sent to verified Resend account email (${res.data.to}) using ${res.data.from}.`,
+      });
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Unable to send test email.' });
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const perm = await Notification.requestPermission();
+      setBrowserAlertPerm(perm);
+      if (perm === 'granted') {
+        playAdminAlertChime();
+      }
+    } catch {
+      // ignore
     }
   };
 
@@ -263,8 +518,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     ? pricingDraft.shippingPricingMode === 'cj_plus_markup'
       ? supplierShippingCost + pricingDraft.shippingMarkupUsd
       : profitRegion === 'NG'
-      ? pricingDraft.nigeriaShippingFeeUsd
-      : pricingDraft.internationalShippingFeeUsd
+        ? pricingDraft.nigeriaShippingFeeUsd
+        : pricingDraft.internationalShippingFeeUsd
     : 0;
   const grossRevenueUsd = sellingUsd + customerShippingUsd;
   const paymentFeeUsd =
@@ -275,10 +530,43 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const netProfitUsd = grossRevenueUsd > 0 ? grossRevenueUsd - totalCostUsd : 0;
   const marginPct = grossRevenueUsd > 0 ? (netProfitUsd / grossRevenueUsd) * 100 : 0;
 
+  const filteredOrders = orders.filter((ord) => {
+    if (orderFilter === 'all') return true;
+    if (orderFilter === 'paid') return ord.payment_status === 'paid';
+    if (orderFilter === 'awaiting_supplier') {
+      return (
+        ord.payment_status === 'paid' &&
+        (ord.cj_payment_status === 'awaiting_supplier_payment' ||
+          (Boolean(ord.cj_order_id) &&
+            ord.cj_payment_status !== 'supplier_payment_confirmed' &&
+            ord.cj_payment_status !== 'supplier_order_processing'))
+      );
+    }
+    if (orderFilter === 'processing') {
+      return (
+        ord.status === 'processing' ||
+        ord.cj_payment_status === 'supplier_payment_processing' ||
+        ord.cj_payment_status === 'supplier_order_processing'
+      );
+    }
+    if (orderFilter === 'shipped') return ord.status === 'shipped';
+    if (orderFilter === 'delivered') return ord.status === 'delivered';
+    if (orderFilter === 'issues') {
+      return (
+        Boolean(ord.cj_dispatch_error && !ord.cj_order_id) ||
+        ord.cj_payment_status === 'supplier_payment_failed' ||
+        ord.status === 'cancelled'
+      );
+    }
+    return true;
+  });
+
+  const unreadAlerts = adminNotifications.filter((n) => !n.is_read);
+
   return (
     <div className="min-h-screen bg-[#020617] text-white py-8 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-800 mb-8">
+      <div className="max-w-7xl mx-auto">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-800 mb-6">
           <div>
             <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-cyan-400 block">
               Private Store Administration
@@ -288,7 +576,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
             </h1>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {adminToken && browserAlertPerm === 'default' && (
+              <button
+                type="button"
+                onClick={handleEnableBrowserNotifications}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 border border-cyan-500/30 text-xs font-semibold text-cyan-300 hover:bg-slate-800 inline-flex items-center gap-1.5"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>Enable Live Sound & Browser Alerts</span>
+              </button>
+            )}
             {adminToken && (
               <button
                 type="button"
@@ -365,12 +663,83 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
           </form>
         ) : (
           <div className="space-y-6">
+            {/* Unread Live Admin Alerts Banner */}
+            {unreadAlerts.length > 0 && (
+              <div className="bg-cyan-950/40 border border-cyan-400/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-300 shrink-0">
+                    <Bell className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs">
+                    <p className="font-bold text-white">
+                      {unreadAlerts.length} Unread Store Alert{unreadAlerts.length > 1 ? 's' : ''}:{' '}
+                      <span className="text-cyan-300">{unreadAlerts[0].title}</span>
+                    </p>
+                    <p className="text-slate-300 mt-0.5">{unreadAlerts[0].message}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('alerts')}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs"
+                  >
+                    View Alerts ({unreadAlerts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleMarkNotificationsRead(undefined, true)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold"
+                  >
+                    Mark All Read
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 9 KPI Summary Counters */}
+            {orderStats && (
+              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2.5 text-xs">
+                {[
+                  { label: 'Total Orders', value: orderStats.totalOrders, color: 'text-white' },
+                  { label: 'New Orders', value: orderStats.newOrders, color: 'text-cyan-300' },
+                  { label: 'Paid Orders', value: orderStats.paidOrders, color: 'text-emerald-400' },
+                  { label: 'Failed Pays', value: orderStats.failedPayments, color: 'text-rose-400' },
+                  { label: 'Awaiting Supplier', value: orderStats.awaitingSupplierPayment, color: 'text-amber-300' },
+                  { label: 'Processing', value: orderStats.supplierProcessing, color: 'text-blue-300' },
+                  { label: 'Shipped', value: orderStats.shipped, color: 'text-indigo-300' },
+                  { label: 'Delivered', value: orderStats.delivered, color: 'text-emerald-300' },
+                  { label: 'Failed Fulfilment', value: orderStats.failedFulfilment, color: 'text-rose-300' },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex flex-col justify-between"
+                  >
+                    <span className="text-[10px] text-slate-400 font-medium leading-tight">
+                      {stat.label}
+                    </span>
+                    <span className={`text-lg font-black font-mono mt-1 ${stat.color}`}>
+                      {stat.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Navigation Tabs + Refresh */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-2">
                 {[
+                  { id: 'orders', label: `Orders (${orders.length})`, icon: Package },
+                  { id: 'payments', label: `Payments (${paymentTransactions.length})`, icon: Receipt },
+                  {
+                    id: 'alerts',
+                    label: `Alerts & Emails${unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}`,
+                    icon: Bell,
+                    badge: unreadAlertsCount,
+                  },
                   { id: 'pricing', label: 'Pricing & Profit', icon: DollarSign },
-                  { id: 'product', label: 'CJ Product & Stock', icon: Package },
-                  { id: 'orders', label: `Orders & Emails (${orders.length})`, icon: Mail },
+                  { id: 'product', label: 'CJ Product & Stock', icon: Truck },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = activeTab === tab.id;
@@ -379,7 +748,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id as any)}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-colors ${
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-colors ${
                         active
                           ? 'bg-cyan-500/15 border-cyan-400 text-cyan-300'
                           : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
@@ -387,6 +756,11 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                     >
                       <Icon className="w-4 h-4" />
                       <span>{tab.label}</span>
+                      {typeof (tab as any).badge === 'number' && (tab as any).badge > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-cyan-500 text-slate-950 text-[10px] font-black font-mono">
+                          {(tab as any).badge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -420,6 +794,528 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
               </div>
             )}
 
+            {/* System Integration Strip */}
+            {integrations && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                  <span className="text-slate-400">Paystack Gateway</span>
+                  <span className={integrations.paystackConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {integrations.paystackConfigured
+                      ? integrations.paystackMode === 'live'
+                        ? 'Live Mode (NGN)'
+                        : 'Test Mode (NGN)'
+                      : integrations.paystackMode === 'mismatch'
+                        ? 'Key Mismatch'
+                        : 'Set PAYSTACK Keys'}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                  <span className="text-slate-400">CJdropshipping API</span>
+                  <span className={integrations.cjConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {integrations.cjConfigured ? `Connected (payType ${integrations.cjPayType || 3})` : 'Missing CJ_API_KEY'}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                  <span className="text-slate-400">CJ Wallet Balance</span>
+                  <span className={cjBalance && typeof cjBalance.amount === 'number' ? 'text-emerald-400 font-bold font-mono' : 'text-slate-400'}>
+                    {cjBalance && typeof cjBalance.amount === 'number'
+                      ? `$${cjBalance.amount.toFixed(2)} USD`
+                      : integrations.cjConfigured
+                        ? 'Connected'
+                        : 'Missing Key'}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Supabase Database</span>
+                  <span
+                    className={
+                      integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
+                        ? 'text-emerald-400 font-bold'
+                        : 'text-amber-400 font-bold'
+                    }
+                    title={integrations.supabaseError || undefined}
+                  >
+                    {!integrations.supabaseAdminConfigured
+                      ? 'Local Fallback Active'
+                      : integrations.supabaseSchemaReady
+                        ? 'Connected & Ready'
+                        : 'Migration Pending'}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Email Provider</span>
+                  <span
+                    className={
+                      integrations.emailConfigured && !integrations.emailDomainWarning
+                        ? 'text-emerald-400 font-bold'
+                        : 'text-amber-400 font-bold'
+                    }
+                    title={integrations.emailDomainWarning || undefined}
+                  >
+                    {!integrations.emailConfigured
+                      ? 'Set EMAIL_FROM / RESEND Key'
+                      : integrations.emailTestingMode
+                        ? 'RESEND (Testing Only)'
+                        : integrations.emailDomainWarning
+                          ? `${integrations.emailProvider.toUpperCase()} (Verify Domain)`
+                          : integrations.emailProvider.toUpperCase()}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {integrations?.supabaseAdminConfigured && !integrations?.supabaseSchemaReady && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <div>
+                  <p className="font-bold">Supabase Schema Update Available</p>
+                  <p className="text-amber-200/80 mt-0.5">
+                    {integrations.supabaseError} Until applied in Supabase SQL Editor, new fields mirror cleanly into <code className="font-mono">store_settings</code> / JSON metadata without breaking checkout.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* ORDERS TAB */}
+            {activeTab === 'orders' && (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h3 className="text-sm font-bold text-white">Customer Orders & Supplier Settlement</h3>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {[
+                        { id: 'all', label: 'All' },
+                        { id: 'paid', label: 'Paid' },
+                        { id: 'awaiting_supplier', label: 'Awaiting Supplier Pay' },
+                        { id: 'processing', label: 'Processing' },
+                        { id: 'shipped', label: 'Shipped' },
+                        { id: 'delivered', label: 'Delivered' },
+                        { id: 'issues', label: 'Issues' },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setOrderFilter(f.id as any)}
+                          className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
+                            orderFilter === f.id
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredOrders.length === 0 ? (
+                    <p className="text-xs text-slate-400">No orders match this filter.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredOrders.map((ord) => {
+                        const supMeta = getSupplierStatusMeta(ord);
+                        const supDueUsd = getOrderSupplierDueUsd(ord);
+                        return (
+                          <div
+                            key={ord.order_ref}
+                            className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                          >
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-bold text-cyan-400 text-sm">{ord.order_ref}</span>
+                                <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 uppercase text-[10px]">
+                                  Order: {ord.status}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded border uppercase text-[10px] font-semibold ${
+                                    ord.payment_status === 'paid'
+                                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                  }`}
+                                >
+                                  Pay: {ord.payment_status}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${supMeta.className}`}>
+                                  {supMeta.label}
+                                </span>
+                                {ord.payment_mode === 'test' && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 uppercase text-[10px] font-bold">
+                                    TEST MODE
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="text-white font-semibold">
+                                {ord.customer_name} · <span className="text-slate-300 font-normal">{ord.email}</span> ·{' '}
+                                <span className="text-slate-400 font-mono">{ord.phone}</span>
+                              </p>
+
+                              <p className="text-slate-400">
+                                {ord.city}, {ord.state}, {ord.country} ({ord.country_code || 'NG'}) ·{' '}
+                                <span className="text-slate-200">
+                                  {ord.variant_name || ord.variant_sku || 'Standard'} × {ord.quantity}
+                                </span>
+                              </p>
+
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-400 font-mono text-[11px]">
+                                <span>
+                                  Display:{' '}
+                                  <strong className="text-white">
+                                    ${((ord.usd_display_price || 31.5) * (ord.quantity || 1)).toFixed(2)} USD
+                                  </strong>
+                                </span>
+                                <span>
+                                  Paid:{' '}
+                                  <strong className="text-emerald-300">
+                                    {ord.currency} {Number(ord.total_amount).toLocaleString()}
+                                  </strong>
+                                </span>
+                                <span>
+                                  Supplier Due: <strong className="text-cyan-300">${supDueUsd.toFixed(2)} USD</strong>
+                                  {typeof ord.supplier_shipping_cost_usd === 'number' && ord.supplier_shipping_cost_usd > 0
+                                    ? ` (prod $${Number(ord.supplier_cost_usd || 0).toFixed(2)} + ship $${ord.supplier_shipping_cost_usd.toFixed(2)})`
+                                    : ''}
+                                </span>
+                                {ord.payment_reference && (
+                                  <span>Paystack Ref: <span className="text-slate-200">{ord.payment_reference}</span></span>
+                                )}
+                                {ord.tracking_number && (
+                                  <span>
+                                    Tracking:{' '}
+                                    <span className="text-cyan-300">{ord.tracking_number}</span>
+                                    {ord.logistic_name ? ` (${ord.logistic_name})` : ''}
+                                  </span>
+                                )}
+                              </div>
+
+                              {(ord.cj_dispatch_error || ord.cj_payment_error) && (
+                                <p className="text-amber-300 text-[11px] font-mono mt-1 flex items-center gap-1.5">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                                  <span>{ord.cj_payment_error || ord.cj_dispatch_error}</span>
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedOrderModal(ord)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-500/40 text-slate-200 font-semibold flex items-center gap-1.5"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                                <span>Details</span>
+                              </button>
+
+                              {ord.payment_status !== 'paid' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyRef === ord.order_ref}
+                                    onClick={() => handleOrderAction(ord.order_ref, 'confirm_only')}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold flex items-center gap-1.5"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Confirm Payment</span>
+                                  </button>
+                                  {ord.payment_mode !== 'test' && (
+                                    <button
+                                      type="button"
+                                      disabled={actionBusyRef === ord.order_ref}
+                                      onClick={() => handleOrderAction(ord.order_ref, 'confirm_dispatch')}
+                                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5"
+                                    >
+                                      <Send className="w-3.5 h-3.5" />
+                                      <span>Confirm + Send to CJ</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
+
+                              {ord.payment_status === 'paid' && !ord.cj_order_id && (
+                                ord.payment_mode === 'test' ? (
+                                  <span className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-semibold text-xs flex items-center gap-1.5">
+                                    Test Mode (Live CJ Blocked)
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyRef === ord.order_ref}
+                                    onClick={() => handleOrderAction(ord.order_ref, 'dispatch_cj')}
+                                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 shadow-md shadow-cyan-500/20"
+                                  >
+                                    <Send className="w-3.5 h-3.5" />
+                                    <span>Send to CJ</span>
+                                  </button>
+                                )
+                              )}
+
+                              {ord.cj_order_id && (
+                                <>
+                                  <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/30 text-cyan-300 font-mono text-[11px] flex items-center gap-1">
+                                    CJ: {ord.cj_order_id} ({ord.cj_order_status || 'CREATED'})
+                                  </span>
+                                  {ord.cj_payment_status !== 'supplier_payment_confirmed' &&
+                                    ord.cj_order_status !== 'PAID' &&
+                                    ord.cj_order_status !== 'SHIPPED' &&
+                                    ord.cj_order_status !== 'DELIVERED' && (
+                                      <button
+                                        type="button"
+                                        disabled={actionBusyRef === ord.order_ref}
+                                        onClick={() => handleOrderAction(ord.order_ref, 'pay_cj_balance')}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 font-semibold flex items-center gap-1.5"
+                                      >
+                                        <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
+                                        <span>Complete Supplier Payment (${supDueUsd.toFixed(2)})</span>
+                                      </button>
+                                    )}
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyRef === ord.order_ref}
+                                    onClick={() => handleOrderAction(ord.order_ref, 'sync_tracking')}
+                                    className="px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 font-semibold flex items-center gap-1.5"
+                                  >
+                                    <Truck className="w-3.5 h-3.5" />
+                                    <span>Sync Tracking</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
+                  <h4 className="font-bold text-white flex items-center gap-2">
+                    <Package className="w-4 h-4 text-cyan-400" />
+                    <span>CJdropshipping Order Creation & Supplier Settlement Workflow</span>
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-300">
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">1. Paystack Verified Dispatch</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Live Paystack orders automatically create orders in CJ with <span className="text-white font-mono">payType: 3</span>, valid CJ <span className="text-white font-mono">vid</span>, USD supplier cost, and <span className="text-white font-mono">countryCode</span>. Test Mode orders stay safely blocked from live supplier purchases.
+                      </p>
+                    </div>
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">2. Option A Auto / Option B Manual Pay</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        When your CJ Wallet USD balance covers supplier cost + shipping, <span className="text-emerald-300 font-semibold">payBalance</span> settles automatically. Otherwise, orders stay clearly marked <span className="text-amber-300 font-semibold">Awaiting Supplier Payment</span> for one-click wallet settlement once funded or approval in CJ portal.
+                      </p>
+                    </div>
+                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
+                      <p className="font-bold text-white">3. Live Tracking & Alerts</p>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        CJ logistics webhooks push tracking numbers directly to <span className="text-white font-mono">/api/webhooks/cj</span>, triggering persistent Admin Alerts and tracking status updates without fabricated tracking numbers.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* PAYMENTS LEDGER TAB */}
+            {activeTab === 'payments' && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Paystack Payment Transactions Ledger</h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      All initialized, succeeded, failed, abandoned, and cancelled Paystack checkout attempts.
+                    </p>
+                  </div>
+                </div>
+
+                {paymentTransactions.length === 0 ? (
+                  <p className="text-xs text-slate-400">No Paystack transactions recorded yet.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {paymentTransactions.map((tx) => (
+                      <div
+                        key={tx.payment_reference}
+                        className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-cyan-400">{tx.payment_reference}</span>
+                            {tx.order_ref && (
+                              <span className="font-mono text-slate-300">Order: {tx.order_ref}</span>
+                            )}
+                            <span
+                              className={`px-2 py-0.5 rounded border uppercase text-[10px] font-bold ${
+                                tx.payment_status === 'paid'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : tx.payment_status === 'failed'
+                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {tx.payment_status}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 uppercase text-[10px]">
+                              {tx.payment_mode}
+                            </span>
+                          </div>
+                          <p className="text-slate-400">
+                            {tx.email} {tx.channel ? `· ${tx.channel}` : ''}
+                            {tx.gateway_response ? ` · ${tx.gateway_response}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right font-mono shrink-0">
+                          <p className="text-white font-bold">
+                            {tx.currency} {(Number(tx.amount_kobo || 0) / 100).toLocaleString()}
+                          </p>
+                          <p className="text-[10px] text-slate-500">
+                            {new Date(tx.paid_at || tx.updated_at).toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ALERTS & EMAILS TAB */}
+            {activeTab === 'alerts' && (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Persistent Store & Fulfillment Alerts</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Real-time administrator alert feed for new paid orders, supplier balance needs, tracking updates, and errors.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={sendingTestEmail}
+                        onClick={handleSendTestAdminEmail}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/25 text-xs font-bold flex items-center gap-1.5"
+                      >
+                        {sendingTestEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                        <span>Send Test Email to Admin</span>
+                      </button>
+                      {unreadAlertsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleMarkNotificationsRead(undefined, true)}
+                          className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Mark All Read</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {adminNotifications.length === 0 ? (
+                    <p className="text-xs text-slate-400">No administrator alerts recorded yet.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {adminNotifications.map((alert) => (
+                        <div
+                          key={alert.id}
+                          className={`rounded-xl p-3.5 border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            !alert.is_read
+                              ? 'bg-cyan-950/25 border-cyan-500/40'
+                              : 'bg-slate-950 border-slate-800 opacity-80'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!alert.is_read && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500 text-slate-950 text-[10px] font-black uppercase">
+                                  NEW
+                                </span>
+                              )}
+                              <span
+                                className={`font-bold ${
+                                  alert.severity === 'error'
+                                    ? 'text-rose-300'
+                                    : alert.severity === 'warning'
+                                      ? 'text-amber-300'
+                                      : alert.severity === 'success'
+                                        ? 'text-emerald-300'
+                                        : 'text-white'
+                                }`}
+                              >
+                                {alert.title}
+                              </span>
+                              <span className="text-[10px] text-slate-500 font-mono">
+                                {new Date(alert.created_at).toLocaleString()}
+                              </span>
+                            </div>
+                            <p className="text-slate-300">{alert.message}</p>
+                          </div>
+                          {!alert.is_read && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkNotificationsRead(alert.id, false)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-500/40 text-slate-300 hover:text-white font-semibold shrink-0"
+                            >
+                              Mark Read
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Customer Email Notification Ledger</h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {integrations?.emailTestingMode
+                        ? 'Resend testing sender (onboarding@resend.dev) is active: customer emails are safely paused & logged until your custom domain is verified.'
+                        : 'Live customer email dispatch ledger across all order milestones.'}
+                    </p>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="text-xs text-slate-400">No customer email events logged yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {notifications.slice(0, 30).map((n, idx) => (
+                        <div
+                          key={`${n.order_ref}-${n.event_type}-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="font-mono text-cyan-400 font-bold">{n.order_ref}</span>
+                            <span className="text-white font-semibold">{n.event_type}</span>
+                            <span className="text-slate-400">{n.recipient_email}</span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            {n.error_message && (
+                              <span className="text-[11px] text-slate-500 max-w-md truncate" title={n.error_message}>
+                                {n.error_message}
+                              </span>
+                            )}
+                            <span
+                              className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded border ${
+                                n.status === 'sent'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : n.status === 'failed'
+                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {n.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* PRICING TAB */}
             {activeTab === 'pricing' && pricingDraft && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <form
@@ -429,7 +1325,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <div>
                     <h3 className="text-sm font-bold text-white">Customer Selling Price & Shipping</h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Supplier cost updates never overwrite your selling price automatically.
+                      Storefront USD display ($31.50 / $50.00 / 37% OFF) is stored separately from Paystack NGN checkout (₦44,000 NGN). Supplier cost updates never overwrite your selling price.
                     </p>
                   </div>
 
@@ -806,6 +1702,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
               </div>
             )}
 
+            {/* PRODUCT TAB */}
             {activeTab === 'product' && (
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
                 {cjProduct ? (
@@ -863,259 +1760,106 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                 )}
               </div>
             )}
-
-            {activeTab === 'orders' && (
-              <div className="space-y-5">
-                {integrations && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                      <span className="text-slate-400">Paystack Gateway</span>
-                      <span className={integrations.paystackConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                        {integrations.paystackConfigured
-                          ? integrations.paystackMode === 'live'
-                            ? 'Live Mode'
-                            : 'Test Mode (NGN)'
-                          : integrations.paystackMode === 'mismatch'
-                            ? 'Key Mismatch'
-                            : 'Set PAYSTACK Keys'}
-                      </span>
-                    </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                      <span className="text-slate-400">CJdropshipping API</span>
-                      <span className={integrations.cjConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                        {integrations.cjConfigured ? 'Connected' : 'Missing CJ_API_KEY'}
-                      </span>
-                    </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
-                      <span className="text-slate-400">CJ Wallet Balance</span>
-                      <span className={cjBalance && typeof cjBalance.amount === 'number' ? 'text-emerald-400 font-bold font-mono' : 'text-slate-400'}>
-                        {cjBalance && typeof cjBalance.amount === 'number'
-                          ? `$${cjBalance.amount.toFixed(2)} USD`
-                          : integrations.cjConfigured
-                            ? 'Connected'
-                            : 'Missing Key'}
-                      </span>
-                    </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
-                      <span className="text-slate-400">Supabase Database</span>
-                      <span
-                        className={
-                          integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
-                            ? 'text-emerald-400 font-bold'
-                            : 'text-amber-400 font-bold'
-                        }
-                        title={integrations.supabaseError || undefined}
-                      >
-                        {!integrations.supabaseAdminConfigured
-                          ? 'Local Fallback Active'
-                          : integrations.supabaseSchemaReady
-                            ? 'Connected & Ready'
-                            : 'Schema Setup Needed'}
-                      </span>
-                    </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
-                      <span className="text-slate-400">Email Provider</span>
-                      <span
-                        className={
-                          integrations.emailConfigured && !integrations.emailDomainWarning
-                            ? 'text-emerald-400 font-bold'
-                            : 'text-amber-400 font-bold'
-                        }
-                        title={integrations.emailDomainWarning || undefined}
-                      >
-                        {!integrations.emailConfigured
-                          ? 'Set EMAIL_FROM / RESEND Key'
-                          : integrations.emailTestingMode
-                            ? 'RESEND (Testing Only)'
-                            : integrations.emailDomainWarning
-                              ? `${integrations.emailProvider.toUpperCase()} (Verify Domain)`
-                              : integrations.emailProvider.toUpperCase()}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-white">Customer Orders & Fulfillment</h3>
-                  {orders.length === 0 ? (
-                    <p className="text-xs text-slate-400">No customer orders recorded yet.</p>
-                  ) : (
-                    <div className="space-y-3">
-                      {orders.map((ord) => (
-                        <div
-                          key={ord.order_ref}
-                          className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold text-cyan-400">{ord.order_ref}</span>
-                              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 uppercase text-[10px]">
-                                {ord.status}
-                              </span>
-                              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-emerald-300 uppercase text-[10px]">
-                                Pay: {ord.payment_status}
-                              </span>
-                              {ord.payment_mode === 'test' && (
-                                <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 uppercase text-[10px] font-bold">
-                                  TEST MODE
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-white font-semibold">
-                              {ord.customer_name} · {ord.city}, {ord.country}
-                            </p>
-                            <p className="text-slate-400">
-                              {ord.variant_name || ord.variant_sku || 'Standard'} × {ord.quantity} ·{' '}
-                              <span className="text-white font-mono">
-                                {ord.currency} {Number(ord.total_amount).toLocaleString()}
-                              </span>
-                              {ord.payment_reference && (
-                                <> · Ref: <span className="text-emerald-300 font-mono">{ord.payment_reference}</span></>
-                              )}
-                              {ord.tracking_number && (
-                                <> · Track: <span className="text-cyan-300 font-mono">{ord.tracking_number}</span></>
-                              )}
-                            </p>
-                            {ord.cj_dispatch_error && !ord.cj_order_id && (
-                              <p className="text-rose-400 text-[11px] font-mono mt-1 flex items-center gap-1">
-                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                <span>CJ Error: {ord.cj_dispatch_error}</span>
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {ord.payment_status !== 'paid' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={actionBusyRef === ord.order_ref}
-                                  onClick={() => handleOrderAction(ord.order_ref, 'confirm_only')}
-                                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-semibold flex items-center gap-1.5"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                                  <span>Confirm Payment</span>
-                                </button>
-                                {ord.payment_mode !== 'test' && (
-                                  <button
-                                    type="button"
-                                    disabled={actionBusyRef === ord.order_ref}
-                                    onClick={() => handleOrderAction(ord.order_ref, 'confirm_dispatch')}
-                                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5"
-                                  >
-                                    <Send className="w-3.5 h-3.5" />
-                                    <span>Confirm + Send to CJ</span>
-                                  </button>
-                                )}
-                              </>
-                            )}
-
-                            {ord.payment_status === 'paid' && !ord.cj_order_id && (
-                              ord.payment_mode === 'test' ? (
-                                <span className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 font-semibold text-xs flex items-center gap-1.5">
-                                  Test Order (CJ Blocked)
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={actionBusyRef === ord.order_ref}
-                                  onClick={() => handleOrderAction(ord.order_ref, 'dispatch_cj')}
-                                  className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 transition-all shadow-md shadow-cyan-500/20"
-                                >
-                                  <Send className="w-3.5 h-3.5" />
-                                  <span>Send to CJ</span>
-                                </button>
-                              )
-                            )}
-
-                            {ord.cj_order_id && (
-                              <>
-                                <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/30 text-cyan-300 font-mono text-[11px] flex items-center gap-1">
-                                  CJ: {ord.cj_order_id} ({ord.cj_order_status || 'CREATED'})
-                                </span>
-                                {ord.cj_order_status !== 'PAID' && ord.cj_order_status !== 'SHIPPED' && ord.cj_order_status !== 'DELIVERED' && (
-                                  <button
-                                    type="button"
-                                    disabled={actionBusyRef === ord.order_ref}
-                                    onClick={() => handleOrderAction(ord.order_ref, 'pay_cj_balance')}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 font-semibold flex items-center gap-1.5"
-                                  >
-                                    <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
-                                    <span>Pay with CJ Balance</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={actionBusyRef === ord.order_ref}
-                                  onClick={() => handleOrderAction(ord.order_ref, 'sync_tracking')}
-                                  className="px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 font-semibold flex items-center gap-1.5"
-                                >
-                                  <Truck className="w-3.5 h-3.5" />
-                                  <span>Sync Tracking</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
-                  <h4 className="font-bold text-white flex items-center gap-2">
-                    <Package className="w-4 h-4 text-cyan-400" />
-                    <span>CJdropshipping Fulfillment & Supplier Payment Workflow</span>
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-300">
-                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
-                      <p className="font-bold text-white">1. Order Dispatch</p>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Paystack Live Mode orders are automatically created in CJ upon verified customer payment. Test Mode orders are safely blocked. For unpaid or manual orders, use <span className="text-cyan-300 font-semibold">Send to CJ</span>.
-                      </p>
-                    </div>
-                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
-                      <p className="font-bold text-white">2. Supplier Payment</p>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Orders are placed under CJ <span className="text-white font-mono">payType: 3</span> (safe unpaid layout). Fund your CJ Wallet in USD, then click <span className="text-emerald-300 font-semibold">Pay with CJ Balance</span> or complete payment in your CJdropshipping portal under <span className="text-white font-mono">Orders &gt; Dropshipping Orders</span>.
-                      </p>
-                    </div>
-                    <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
-                      <p className="font-bold text-white">3. Tracking & Updates</p>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Once packaged, CJ pushes tracking numbers to <span className="text-white font-mono">/api/webhooks/cj</span> automatically, sending customer shipping emails. You can also click <span className="text-blue-300 font-semibold">Sync Tracking</span> anytime.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {notifications.length > 0 && (
-                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-2">
-                    <h3 className="text-sm font-bold text-white mb-2">Email Notification Log</h3>
-                    {notifications.slice(0, 10).map((n, idx) => (
-                      <div
-                        key={`${n.order_ref}-${n.event_type}-${idx}`}
-                        className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs"
-                      >
-                        <span className="font-mono text-cyan-400">{n.order_ref}</span>
-                        <span className="text-slate-300">{n.event_type}</span>
-                        <span className="text-slate-400">{n.recipient_email}</span>
-                        <span
-                          className={`font-bold ${
-                            n.status === 'sent' ? 'text-emerald-400' : 'text-amber-400'
-                          }`}
-                        >
-                          {n.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
       </div>
+
+      {/* ORDER DETAIL MODAL */}
+      {selectedOrderModal && (
+        <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm"
+            onClick={() => setSelectedOrderModal(null)}
+          />
+          <div className="relative bg-slate-900 border border-cyan-500/40 rounded-3xl max-w-2xl w-full p-6 shadow-2xl z-10 space-y-5 text-xs my-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div>
+                <span className="text-[10px] font-mono text-cyan-400 font-bold uppercase tracking-wider">
+                  Order Inspection
+                </span>
+                <h3 className="text-lg font-black text-white font-mono">
+                  {selectedOrderModal.order_ref}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderModal(null)}
+                className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5">
+                <p className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+                  Customer & Shipping
+                </p>
+                <p className="text-white font-bold">{selectedOrderModal.customer_name}</p>
+                <p className="text-slate-300">{selectedOrderModal.email}</p>
+                <p className="text-slate-300 font-mono">{selectedOrderModal.phone}</p>
+                <p className="text-slate-400 pt-1">
+                  {selectedOrderModal.address}, {selectedOrderModal.city}, {selectedOrderModal.state},{' '}
+                  {selectedOrderModal.country} ({selectedOrderModal.country_code || 'NG'}){' '}
+                  {selectedOrderModal.postal_code}
+                </p>
+              </div>
+
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5 font-mono">
+                <p className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+                  Payment & Pricing Split
+                </p>
+                <p className="text-slate-300">
+                  USD Display:{' '}
+                  <span className="text-white font-bold">
+                    ${((selectedOrderModal.usd_display_price || 31.5) * (selectedOrderModal.quantity || 1)).toFixed(2)}
+                  </span>{' '}
+                  <span className="text-slate-500 line-through">
+                    ${((selectedOrderModal.original_usd_price || 50) * (selectedOrderModal.quantity || 1)).toFixed(2)}
+                  </span>
+                </p>
+                <p className="text-slate-300">
+                  Paystack Total:{' '}
+                  <span className="text-emerald-300 font-bold">
+                    {selectedOrderModal.currency} {Number(selectedOrderModal.total_amount).toLocaleString()}
+                  </span>
+                </p>
+                <p className="text-slate-400">Mode: {(selectedOrderModal.payment_mode || 'test').toUpperCase()}</p>
+                <p className="text-slate-400">Ref: {selectedOrderModal.payment_reference || 'N/A'}</p>
+                <p className="text-slate-400">
+                  Paid At:{' '}
+                  {selectedOrderModal.paid_at
+                    ? new Date(selectedOrderModal.paid_at).toLocaleString()
+                    : 'Not verified'}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5 font-mono">
+              <p className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+                CJdropshipping Supplier Fulfilment & Settlement
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-300">
+                <p>CJ Product ID: <span className="text-white">{selectedOrderModal.cj_product_id || 'Auto'}</span></p>
+                <p>Variant VID: <span className="text-white">{selectedOrderModal.variant_id || 'Pending'}</span></p>
+                <p>SKU: <span className="text-white">{selectedOrderModal.variant_sku || 'N/A'}</span></p>
+                <p>CJ Order ID: <span className="text-cyan-300">{selectedOrderModal.cj_order_id || 'Not Dispatched'}</span></p>
+                <p>Supplier Product Cost: <span className="text-white">${Number(selectedOrderModal.supplier_cost_usd || 0).toFixed(2)} USD × {selectedOrderModal.quantity}</span></p>
+                <p>Supplier Shipping Cost: <span className="text-white">${Number(selectedOrderModal.supplier_shipping_cost_usd || 0).toFixed(2)} USD</span></p>
+                <p>Total Supplier Due: <span className="text-amber-300 font-bold">${getOrderSupplierDueUsd(selectedOrderModal).toFixed(2)} USD</span></p>
+                <p>Supplier Payment Status: <span className="text-white">{getSupplierStatusMeta(selectedOrderModal).label}</span></p>
+                <p>Carrier: <span className="text-white">{selectedOrderModal.logistic_name || selectedOrderModal.shipping_method || 'N/A'}</span></p>
+                <p>Tracking #: <span className="text-cyan-300">{selectedOrderModal.tracking_number || 'Not Assigned'}</span></p>
+              </div>
+              {(selectedOrderModal.cj_payment_error || selectedOrderModal.cj_dispatch_error) && (
+                <p className="text-amber-300 pt-2">
+                  Note: {selectedOrderModal.cj_payment_error || selectedOrderModal.cj_dispatch_error}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

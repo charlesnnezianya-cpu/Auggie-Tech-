@@ -180,7 +180,7 @@ function buildAppBaseUrl(): string {
 export async function sendOrderLifecycleEmail(
   order: OrderRecord,
   eventType: NotificationLogRecord['event_type'],
-  options?: { dryRun?: boolean }
+  options?: { dryRun?: boolean; problemReason?: string }
 ): Promise<{
   sent: boolean;
   deduplicated: boolean;
@@ -194,12 +194,12 @@ export async function sendOrderLifecycleEmail(
   }
 
   // Enforce strict truth checks before sending lifecycle notifications
-  if (eventType === 'order_confirmed' && order.payment_status !== 'paid') {
+  if ((eventType === 'order_confirmed' || eventType === 'order_processing') && order.payment_status !== 'paid') {
     return {
       sent: false,
       deduplicated: false,
       provider: 'none',
-      error: 'Order confirmation email is only sent after successful payment confirmation.',
+      error: 'Order lifecycle email is only sent after successful payment confirmation.',
     };
   }
 
@@ -230,7 +230,11 @@ export async function sendOrderLifecycleEmail(
   const safeRef = escapeHtml(order.order_ref);
   const safeProduct = escapeHtml(order.product_name);
   const safeVariant = escapeHtml(order.variant_name || 'Standard Edition');
-  const safeTotal = escapeHtml(formatMoney(order.total_amount, order.currency || 'USD'));
+  const displayAmount =
+    typeof order.usd_display_price === 'number' && order.usd_display_price > 0
+      ? `${formatMoney(order.usd_display_price * order.quantity, 'USD')} (${formatMoney(order.total_amount, order.currency || 'NGN')})`
+      : formatMoney(order.total_amount, order.currency || 'NGN');
+  const safeTotal = escapeHtml(displayAmount);
   const trackingNum = order.tracking_number ? escapeHtml(order.tracking_number) : '';
   const trackingLink = buildTrackingUrl(order.tracking_number, order.tracking_url);
   const cleanCarrier = (order.logistic_name || 'Express Courier')
@@ -250,10 +254,17 @@ export async function sendOrderLifecycleEmail(
 
   if (eventType === 'order_confirmed') {
     subject = `Order Confirmed (${order.order_ref}) — Auggie Tech`;
-    heading = 'Payment Confirmed — Preparing Your Order';
-    bodyLine = `Hi ${safeName}, thank you for your order with Auggie Tech. Your payment of <strong>${safeTotal}</strong> has been confirmed and your order is being prepared for fulfillment.`;
+    heading = 'Payment Confirmed — Order Received';
+    bodyLine = `Hi ${safeName}, thank you for your order with Auggie Tech. Your payment of <strong>${safeTotal}</strong> has been confirmed and your order is queued for fulfillment.`;
     ctaBlock = trackOrderPortalLink
       ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Track Your Order</a></p>`
+      : '';
+  } else if (eventType === 'order_processing') {
+    subject = `Order Processing (${order.order_ref}) — Auggie Tech`;
+    heading = 'Your Order Is Being Prepared';
+    bodyLine = `Hi ${safeName}, your Auggie Tech order <strong>${safeRef}</strong> is now in fulfillment processing and being prepared for dispatch via <strong>${carrierName}</strong>.`;
+    ctaBlock = trackOrderPortalLink
+      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">View Live Status</a></p>`
       : '';
   } else if (eventType === 'order_shipped') {
     subject = `Your Auggie Tech Order Has Shipped (${order.order_ref})`;
@@ -261,6 +272,17 @@ export async function sendOrderLifecycleEmail(
     bodyLine = `Hi ${safeName}, great news! Your Auggie Tech order has been dispatched via <strong>${carrierName}</strong>.<br/><br/>Tracking Number: <strong style="font-family:monospace;color:#22d3ee;">${trackingNum}</strong>`;
     ctaBlock = trackingLink
       ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackingLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Track Shipment</a></p>`
+      : '';
+  } else if (eventType === 'order_problem') {
+    const safeReason = escapeHtml(
+      options?.problemReason ||
+        'Our fulfillment team noticed a delay or adjustment needed on your order and is reviewing it right away.'
+    );
+    subject = `Update Regarding Your Order (${order.order_ref}) — Auggie Tech`;
+    heading = 'Important Order Status Update';
+    bodyLine = `Hi ${safeName}, we wanted to keep you updated regarding order <strong>${safeRef}</strong>: ${safeReason}`;
+    ctaBlock = trackOrderPortalLink
+      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Check Order Status</a></p>`
       : '';
   } else {
     subject = `Delivered: Auggie Tech Order (${order.order_ref})`;
@@ -285,7 +307,7 @@ export async function sendOrderLifecycleEmail(
     </div>
   </div>`;
 
-  const text = `${heading}\n\nOrder Reference: ${order.order_ref}\nProduct: ${order.product_name} (${order.variant_name || 'Standard'}) x${order.quantity}\nTotal: ${formatMoney(order.total_amount, order.currency || 'USD')}${
+  const text = `${heading}\n\nOrder Reference: ${order.order_ref}\nProduct: ${order.product_name} (${order.variant_name || 'Standard'}) x${order.quantity}\nTotal: ${displayAmount}${
     order.tracking_number ? `\nTracking Number: ${order.tracking_number}\nTrack Link: ${trackingLink}` : ''
   }`;
 
@@ -344,10 +366,14 @@ export async function sendOrderLifecycleEmail(
     if (result.ok) {
       if (eventType === 'order_confirmed') {
         await updateOrderRecord(order.order_ref, { notified_order_confirmed_at: now });
+      } else if (eventType === 'order_processing') {
+        await updateOrderRecord(order.order_ref, { notified_processing_at: now });
       } else if (eventType === 'order_shipped') {
         await updateOrderRecord(order.order_ref, { notified_shipped_at: now });
       } else if (eventType === 'order_delivered') {
         await updateOrderRecord(order.order_ref, { notified_delivered_at: now });
+      } else if (eventType === 'order_problem') {
+        await updateOrderRecord(order.order_ref, { notified_problem_at: now });
       }
     }
 
@@ -374,6 +400,87 @@ export async function sendOrderLifecycleEmail(
       deduplicated: false,
       provider: getEmailProviderStatus().provider,
       error: err?.message || 'Email dispatch failed',
+    };
+  }
+}
+
+/**
+ * Safely sends an administrator alert email ONLY to the verified Resend account owner email
+ * configured via RESEND_TEST_EMAIL. Works in Resend testing mode (`onboarding@resend.dev`)
+ * as well as production custom-domain mode, without ever emailing arbitrary recipients.
+ */
+export async function sendAdminAlertEmail(params: {
+  subject: string;
+  heading: string;
+  summary: string;
+  details?: Array<{ label: string; value: string }>;
+}): Promise<{
+  sent: boolean;
+  to?: string;
+  provider: string;
+  error?: string;
+}> {
+  const status = getEmailProviderStatus();
+  if (!status.configured) {
+    return {
+      sent: false,
+      provider: status.provider,
+      error: 'Email service is not configured.',
+    };
+  }
+
+  const verifiedOwnerEmail = (process.env.RESEND_TEST_EMAIL || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (!verifiedOwnerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedOwnerEmail)) {
+    return {
+      sent: false,
+      provider: status.provider,
+      error: 'RESEND_TEST_EMAIL is not configured.',
+    };
+  }
+
+  const detailRows = (params.details || [])
+    .map(
+      (d) =>
+        `<div><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</div>`
+    )
+    .join('');
+
+  const detailText = (params.details || [])
+    .map((d) => `${d.label}: ${d.value}`)
+    .join('\n');
+
+  try {
+    const res = await sendEmailRaw({
+      to: verifiedOwnerEmail,
+      subject: params.subject,
+      html: `<div style="font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;padding:24px;">
+        <div style="max-width:560px;margin:0 auto;background:#0f172a;border:1px solid rgba(34,211,238,0.3);border-radius:14px;padding:24px;">
+          <p style="margin:0 0 8px;font-size:11px;letter-spacing:0.25em;color:#22d3ee;font-weight:700;">AUGGIE TECH ADMIN ALERT</p>
+          <h2 style="margin:0 0 12px;color:#ffffff;">${escapeHtml(params.heading)}</h2>
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#cbd5e1;">${escapeHtml(params.summary)}</p>
+          ${
+            detailRows
+              ? `<div style="background:#020617;border:1px solid #1e293b;border-radius:10px;padding:14px;font-size:13px;line-height:1.7;">${detailRows}</div>`
+              : ''
+          }
+        </div>
+      </div>`,
+      text: `${params.heading}\n\n${params.summary}${detailText ? `\n\n${detailText}` : ''}`,
+    });
+
+    return {
+      sent: res.ok,
+      to: verifiedOwnerEmail,
+      provider: res.provider,
+      error: res.error,
+    };
+  } catch (err: any) {
+    return {
+      sent: false,
+      provider: status.provider,
+      error: err?.message || 'Admin alert email failed.',
     };
   }
 }

@@ -15,14 +15,20 @@ import {
   getPendingPaymentSession,
   updatePendingPaymentSession,
   recordPaymentTransaction,
+  listPaymentTransactionsAdmin,
   listOrdersAdmin,
   updateOrderRecord,
   listNotificationsAdmin,
+  createAdminNotification,
+  listAdminNotifications,
+  markAdminNotificationRead,
   isSupabaseAdminConfigured,
   checkSupabaseHealth,
   SupportedCurrency,
+  SupplierPaymentStatus,
   OrderRecord,
   PricingConfig,
+  PaymentTransactionRecord,
 } from './store.js';
 import {
   getAdminAuthStatus,
@@ -33,6 +39,7 @@ import {
 } from './auth.js';
 import {
   sendOrderLifecycleEmail,
+  sendAdminAlertEmail,
   sendResendTestEmail,
   getEmailProviderStatus,
   buildTrackingUrl,
@@ -47,6 +54,72 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 
 const inFlightFinalizations = new Map<string, Promise<any>>();
 const inFlightCjDispatches = new Map<string, Promise<any>>();
+const inFlightCjPayments = new Map<string, Promise<any>>();
+
+function calculateSupplierTotalUsd(order: OrderRecord): number {
+  const unitUsd = Number(order.supplier_cost_usd || 15.77);
+  const qty = Math.max(1, Number(order.quantity) || 1);
+  const shipUsd = Number(order.supplier_shipping_cost_usd || 0);
+  return Number((unitUsd * qty + shipUsd).toFixed(2));
+}
+
+function deriveSupplierPaymentStatusFromCjStatus(
+  cjStatus: string,
+  currentStatus?: SupplierPaymentStatus | null
+): SupplierPaymentStatus {
+  const upper = (cjStatus || '').toUpperCase();
+  if (upper === 'DELIVERED' || upper === 'COMPLETE' || upper === 'COMPLETED' || upper === 'SIGNED' || upper === 'SHIPPED' || upper === 'IN_TRANSIT' || upper === 'DISPATCHED') {
+    return currentStatus === 'supplier_payment_confirmed' ? 'supplier_payment_confirmed' : 'supplier_order_processing';
+  }
+  if (upper === 'PAID' || upper === 'UNSHIPPED' || upper === 'PROCESSING' || upper === 'IN_WAREHOUSE') {
+    return currentStatus === 'supplier_payment_confirmed' ? 'supplier_payment_confirmed' : 'supplier_order_processing';
+  }
+  if (upper === 'CANCELLED' || upper === 'CANCELED') {
+    return 'supplier_payment_failed';
+  }
+  return currentStatus || 'awaiting_supplier_payment';
+}
+
+function computeOrderKpiStats(
+  orders: OrderRecord[],
+  paymentTransactions: PaymentTransactionRecord[]
+) {
+  return {
+    totalOrders: orders.length,
+    newOrders: orders.filter(
+      (o) => o.payment_status === 'paid' && !o.cj_order_id && o.status === 'confirmed'
+    ).length,
+    paidOrders: orders.filter((o) => o.payment_status === 'paid').length,
+    failedPayments: paymentTransactions.filter(
+      (p) => p.payment_status === 'failed' || p.payment_status === 'cancelled'
+    ).length,
+    awaitingSupplierPayment: orders.filter(
+      (o) =>
+        o.payment_status === 'paid' &&
+        (o.cj_payment_status === 'awaiting_supplier_payment' ||
+          (Boolean(o.cj_order_id) &&
+            o.cj_order_status !== 'PAID' &&
+            o.cj_payment_status !== 'supplier_payment_confirmed' &&
+            o.cj_payment_status !== 'supplier_payment_processing' &&
+            o.cj_payment_status !== 'supplier_order_processing' &&
+            o.cj_payment_status !== 'supplier_payment_failed'))
+    ).length,
+    supplierProcessing: orders.filter(
+      (o) =>
+        o.cj_payment_status === 'supplier_payment_processing' ||
+        o.cj_payment_status === 'supplier_order_processing' ||
+        (o.status === 'processing' && o.cj_payment_status === 'supplier_payment_confirmed')
+    ).length,
+    shipped: orders.filter((o) => o.status === 'shipped').length,
+    delivered: orders.filter((o) => o.status === 'delivered').length,
+    failedFulfilment: orders.filter(
+      (o) =>
+        (Boolean(o.cj_dispatch_error) && !o.cj_order_id) ||
+        o.cj_payment_status === 'supplier_payment_failed' ||
+        o.status === 'cancelled'
+    ).length,
+  };
+}
 
 function computeCurrencySellingPrice(
   baseUsd: number | null,
@@ -179,13 +252,15 @@ async function buildAuthoritativeOrderDraft(
     };
   }
 
-  const resolvedVariant = cjClient.hasApiKey()
+  const resolvedWithProduct = cjClient.hasApiKey()
     ? await withTimeout(
-        cjClient.resolveVariantByOptionId(optionId).catch(() => null),
+        cjClient.resolveVariantWithProduct(optionId).catch(() => null),
         4000,
         null
       )
     : null;
+  const cjProductId = resolvedWithProduct?.product?.pid || null;
+  const resolvedVariant = resolvedWithProduct?.variant || null;
   const variantId = resolvedVariant?.vid || null;
   const variantSku = resolvedVariant?.sku || TARGET_CJ_PRODUCT_SKU;
   const variantName =
@@ -198,6 +273,7 @@ async function buildAuthoritativeOrderDraft(
   const quantity = Math.max(1, Math.min(99, Number(body.quantity) || 1));
 
   let internalLogisticName = 'CJ Packet Ordinary';
+  let supplierShippingCostUsd = 0;
   let shippingUsd =
     countryCode === 'NG' ? pricing.nigeriaShippingFeeUsd : pricing.internationalShippingFeeUsd;
 
@@ -219,6 +295,7 @@ async function buildAuthoritativeOrderDraft(
       }
       if (chosen) {
         internalLogisticName = chosen.logisticName;
+        supplierShippingCostUsd = Number((chosen.logisticPriceUsd || 0).toFixed(2));
         if (pricing.shippingPricingMode === 'cj_plus_markup') {
           shippingUsd = Number((chosen.logisticPriceUsd + pricing.shippingMarkupUsd).toFixed(2));
         }
@@ -264,7 +341,7 @@ async function buildAuthoritativeOrderDraft(
         sku: variantSku || TARGET_CJ_PRODUCT_SKU,
         productName,
         quantity,
-        unitPrice: supplierCostUsd, // USD supplier price for CJ fulfilment
+        unitPrice: supplierCostUsd,
       },
     ],
   };
@@ -281,13 +358,18 @@ async function buildAuthoritativeOrderDraft(
     country_code: countryCode,
     postal_code: postalCode,
     product_name: productName,
+    cj_product_id: cjProductId,
     variant_id: variantId,
     variant_sku: variantSku,
     variant_name: variantName,
     quantity,
     currency,
     unit_price: unitPrice,
+    usd_display_price: pricing.displayPriceUsd,
+    original_usd_price: pricing.originalDisplayPriceUsd,
+    ngn_payment_amount: currency === 'NGN' ? totalAmount : pricing.ngnPaymentAmount,
     supplier_cost_usd: supplierCostUsd,
+    supplier_shipping_cost_usd: supplierShippingCostUsd,
     shipping_method: shippingMethod,
     shipping_cost: shippingCost,
     total_amount: totalAmount,
@@ -295,6 +377,9 @@ async function buildAuthoritativeOrderDraft(
     payment_status: 'pending',
     payment_provider: 'paystack',
     payment_mode: paystackClient.getMode() === 'live' ? 'live' : 'test',
+    cj_payment_status: 'not_dispatched',
+    cj_payment_error: null,
+    cj_paid_at: null,
     logistic_name: internalLogisticName,
     idempotency_key: idempotencyKey,
     prepared_cj_payload: preparedCjPayload,
@@ -449,19 +534,54 @@ async function executeDispatchOrderRecordToCj(
 
     if (!cjRes.success || !cjRes.cjOrderId) {
       const errorMsg = cjRes.message || 'CJdropshipping rejected order creation.';
-      await updateOrderRecord(order.order_ref, { cj_dispatch_error: errorMsg });
+      await updateOrderRecord(order.order_ref, {
+        cj_dispatch_error: errorMsg,
+        cj_payment_status: 'supplier_payment_failed',
+        cj_payment_error: errorMsg,
+      });
+      await createAdminNotification({
+        notificationKey: `cj_order_failed:${order.order_ref}:${Date.now()}`,
+        eventType: 'cj_order_failed',
+        severity: 'error',
+        orderRef: order.order_ref,
+        title: `CJ Fulfilment Error (${order.order_ref})`,
+        message: errorMsg,
+        metadata: { orderRef: order.order_ref, sku, vid },
+      });
+      sendAdminAlertEmail({
+        subject: `Auggie Tech Action Required: CJ Order Failed (${order.order_ref})`,
+        heading: 'Supplier Order Creation Failed',
+        summary: errorMsg,
+        details: [
+          { label: 'Order Reference', value: order.order_ref },
+          { label: 'Customer', value: order.customer_name },
+          { label: 'SKU / VID', value: `${sku} / ${vid}` },
+        ],
+      }).catch(() => undefined);
       return { success: false, error: errorMsg, raw: cjRes.raw };
     }
 
     const updated = await updateOrderRecord(order.order_ref, {
       cj_order_id: cjRes.cjOrderId,
       cj_order_status: 'CREATED',
+      cj_payment_status: 'awaiting_supplier_payment',
       status: 'processing',
       cj_dispatched_at: new Date().toISOString(),
       cj_dispatch_error: null,
+      cj_payment_error: null,
       variant_id: vid,
       variant_sku: sku,
       supplier_cost_usd: supplierPriceUsd,
+    });
+
+    await createAdminNotification({
+      notificationKey: `cj_order_created:${order.order_ref}:${cjRes.cjOrderId}`,
+      eventType: 'cj_order_created',
+      severity: 'info',
+      orderRef: order.order_ref,
+      title: `CJ Order Created (${order.order_ref})`,
+      message: `Created CJ order ${cjRes.cjOrderId} (USD $${calculateSupplierTotalUsd(updated || order).toFixed(2)} supplier total).`,
+      metadata: { orderRef: order.order_ref, cjOrderId: cjRes.cjOrderId },
     });
 
     return {
@@ -473,8 +593,263 @@ async function executeDispatchOrderRecordToCj(
   } catch (err: any) {
     const errorMsg = err?.message || 'Unexpected error communicating with CJdropshipping.';
     await updateOrderRecord(order.order_ref, { cj_dispatch_error: errorMsg });
+    await createAdminNotification({
+      notificationKey: `cj_order_failed:${order.order_ref}:${Date.now()}`,
+      eventType: 'cj_order_failed',
+      severity: 'error',
+      orderRef: order.order_ref,
+      title: `CJ Fulfilment Error (${order.order_ref})`,
+      message: errorMsg,
+      metadata: { orderRef: order.order_ref },
+    });
     return { success: false, error: errorMsg };
   }
+}
+
+export async function settleCjSupplierPayment(
+  orderRef: string,
+  options?: { trigger?: 'auto' | 'admin'; allowTestMode?: boolean }
+): Promise<{
+  success: boolean;
+  alreadyPaid?: boolean;
+  manualRequired?: boolean;
+  supplierDueUsd?: number;
+  availableBalanceUsd?: number;
+  supplierPaymentStatus?: SupplierPaymentStatus;
+  order?: OrderRecord | null;
+  error?: string;
+  raw?: any;
+}> {
+  const lockKey = orderRef.trim().toUpperCase();
+  const inFlight = inFlightCjPayments.get(lockKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const run = (async () => {
+    const order = await getOrderByRef(lockKey);
+    if (!order) {
+      return { success: false, error: 'Order not found.' };
+    }
+    if (order.payment_status !== 'paid') {
+      return {
+        success: false,
+        error: 'Customer payment must be verified before paying supplier.',
+        order,
+      };
+    }
+    if (!order.cj_order_id) {
+      return {
+        success: false,
+        error: 'Order must be created in CJdropshipping before supplier payment.',
+        order,
+      };
+    }
+    if (order.payment_mode === 'test' && !options?.allowTestMode) {
+      return {
+        success: false,
+        manualRequired: true,
+        error: 'Paystack Test Mode orders cannot trigger real CJ Wallet balance deductions.',
+        order,
+      };
+    }
+
+    if (
+      order.cj_payment_status === 'supplier_payment_confirmed' ||
+      order.cj_order_status === 'PAID' ||
+      order.cj_order_status === 'SHIPPED' ||
+      order.cj_order_status === 'DELIVERED'
+    ) {
+      return {
+        success: true,
+        alreadyPaid: true,
+        supplierPaymentStatus: 'supplier_payment_confirmed' as SupplierPaymentStatus,
+        order,
+      };
+    }
+
+    if (order.cj_payment_status === 'supplier_payment_processing') {
+      return {
+        success: false,
+        supplierPaymentStatus: 'supplier_payment_processing' as SupplierPaymentStatus,
+        error: 'Supplier balance payment is already processing for this order.',
+        order,
+      };
+    }
+
+    if (!cjClient.hasApiKey()) {
+      return {
+        success: false,
+        manualRequired: true,
+        error: 'CJ_API_KEY is not configured on server.',
+        order,
+      };
+    }
+
+    const supplierDueUsd = calculateSupplierTotalUsd(order);
+    let balanceRes: { success: boolean; amount?: number; error?: string } = {
+      success: false,
+      amount: 0,
+    };
+    try {
+      balanceRes = await cjClient.getBalance();
+    } catch (err: any) {
+      balanceRes = { success: false, amount: 0, error: err?.message || 'Unable to query CJ Wallet balance.' };
+    }
+
+    const availableBalanceUsd = Number(balanceRes.amount || 0);
+    if (!balanceRes.success || availableBalanceUsd < supplierDueUsd) {
+      const reason = !balanceRes.success
+        ? `Unable to verify CJ Wallet balance (${balanceRes.error || 'API error'}). Supplier payment due: $${supplierDueUsd.toFixed(2)} USD.`
+        : `CJ Wallet balance is $${availableBalanceUsd.toFixed(2)} USD ($${supplierDueUsd.toFixed(2)} USD required for supplier product + shipping). Top up your CJ Wallet or settle manually in CJdropshipping Orders > Dropshipping Orders.`;
+
+      const updated = await updateOrderRecord(lockKey, {
+        cj_payment_status: 'awaiting_supplier_payment',
+        cj_payment_error: reason,
+      });
+
+      await createAdminNotification({
+        notificationKey: `awaiting_supplier_payment:${lockKey}:${order.cj_order_id}`,
+        eventType: 'awaiting_supplier_payment',
+        severity: 'warning',
+        orderRef: lockKey,
+        title: `Awaiting Supplier Payment (${lockKey})`,
+        message: reason,
+        metadata: {
+          orderRef: lockKey,
+          cjOrderId: order.cj_order_id,
+          supplierDueUsd,
+          availableBalanceUsd,
+        },
+      });
+
+      sendAdminAlertEmail({
+        subject: `Awaiting Supplier Payment: ${lockKey} ($${supplierDueUsd.toFixed(2)} USD)`,
+        heading: 'Manual CJ Supplier Payment Needed',
+        summary: reason,
+        details: [
+          { label: 'Order Reference', value: lockKey },
+          { label: 'CJ Order ID', value: order.cj_order_id },
+          { label: 'Supplier Due (USD)', value: `$${supplierDueUsd.toFixed(2)}` },
+          { label: 'Available CJ Wallet', value: `$${availableBalanceUsd.toFixed(2)}` },
+        ],
+      }).catch(() => undefined);
+
+      return {
+        success: false,
+        manualRequired: true,
+        supplierDueUsd,
+        availableBalanceUsd,
+        supplierPaymentStatus: 'awaiting_supplier_payment' as SupplierPaymentStatus,
+        order: updated || order,
+        error: reason,
+      };
+    }
+
+    await updateOrderRecord(lockKey, {
+      cj_payment_status: 'supplier_payment_processing',
+      cj_payment_error: null,
+    });
+
+    try {
+      const payRes = await cjClient.payBalance(order.cj_order_id);
+      if (!payRes.success) {
+        const failReason =
+          payRes.error ||
+          'CJ Wallet balance payment was declined. Please approve and pay manually in CJdropshipping.';
+        const updated = await updateOrderRecord(lockKey, {
+          cj_payment_status: 'supplier_payment_failed',
+          cj_payment_error: failReason,
+        });
+        await createAdminNotification({
+          notificationKey: `supplier_payment_failed:${lockKey}:${Date.now()}`,
+          eventType: 'supplier_payment_failed',
+          severity: 'error',
+          orderRef: lockKey,
+          title: `Supplier Payment Failed (${lockKey})`,
+          message: failReason,
+          metadata: { orderRef: lockKey, cjOrderId: order.cj_order_id, supplierDueUsd },
+        });
+        sendAdminAlertEmail({
+          subject: `Supplier Payment Failed: ${lockKey}`,
+          heading: 'CJ Balance Payment Declined',
+          summary: failReason,
+          details: [
+            { label: 'Order Reference', value: lockKey },
+            { label: 'CJ Order ID', value: order.cj_order_id },
+            { label: 'Supplier Due (USD)', value: `$${supplierDueUsd.toFixed(2)}` },
+          ],
+        }).catch(() => undefined);
+
+        return {
+          success: false,
+          supplierDueUsd,
+          availableBalanceUsd,
+          supplierPaymentStatus: 'supplier_payment_failed' as SupplierPaymentStatus,
+          order: updated || order,
+          error: failReason,
+          raw: payRes.data,
+        };
+      }
+
+      const paidNow = new Date().toISOString();
+      const updated = await updateOrderRecord(lockKey, {
+        cj_order_status: 'PAID',
+        cj_payment_status: 'supplier_payment_confirmed',
+        cj_paid_at: paidNow,
+        cj_payment_error: null,
+        status: 'processing',
+      });
+
+      if (updated) {
+        await sendOrderLifecycleEmail(updated, 'order_processing').catch((err) => {
+          console.warn('[Supplier Payment] Processing email notice:', err);
+        });
+      }
+
+      await createAdminNotification({
+        notificationKey: `supplier_payment_confirmed:${lockKey}:${order.cj_order_id}`,
+        eventType: 'supplier_payment_confirmed',
+        severity: 'success',
+        orderRef: lockKey,
+        title: `Supplier Paid & Processing (${lockKey})`,
+        message: `CJ Order ${order.cj_order_id} paid ($${supplierDueUsd.toFixed(2)} USD via CJ Wallet). Supplier order is processing.`,
+        metadata: {
+          orderRef: lockKey,
+          cjOrderId: order.cj_order_id,
+          supplierDueUsd,
+        },
+      });
+
+      return {
+        success: true,
+        supplierDueUsd,
+        availableBalanceUsd,
+        supplierPaymentStatus: 'supplier_payment_confirmed' as SupplierPaymentStatus,
+        order: updated || order,
+        raw: payRes.data,
+      };
+    } catch (err: any) {
+      const failReason = err?.message || 'Unexpected error calling CJ payBalance.';
+      const updated = await updateOrderRecord(lockKey, {
+        cj_payment_status: 'supplier_payment_failed',
+        cj_payment_error: failReason,
+      });
+      return {
+        success: false,
+        supplierDueUsd,
+        availableBalanceUsd,
+        supplierPaymentStatus: 'supplier_payment_failed' as SupplierPaymentStatus,
+        order: updated || order,
+        error: failReason,
+      };
+    }
+  })().finally(() => {
+    inFlightCjPayments.delete(lockKey);
+  });
+
+  inFlightCjPayments.set(lockKey, run);
+  return run;
 }
 
 async function finalizeVerifiedPaystackOrder(
@@ -647,6 +1022,42 @@ async function executeFinalizeVerifiedPaystackOrder(
 
     let orderToReturn = order;
     if (!deduplicated) {
+      const displayTotal =
+        typeof orderToReturn.usd_display_price === 'number' && orderToReturn.usd_display_price > 0
+          ? `$${(orderToReturn.usd_display_price * orderToReturn.quantity).toFixed(2)}`
+          : '$31.50';
+      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 44000).toLocaleString('en-US')}`;
+
+      await createAdminNotification({
+        notificationKey: `new_paid_order:${orderToReturn.order_ref}`,
+        eventType: 'new_paid_order',
+        severity: 'success',
+        orderRef: orderToReturn.order_ref,
+        title: `New Paid Order: ${orderToReturn.order_ref}${expectedMode === 'test' ? ' (Test Mode)' : ''}`,
+        message: `${orderToReturn.customer_name} purchased ${orderToReturn.quantity}x ${orderToReturn.variant_name || 'Standard'} — ${paidNgnFormatted} NGN (displayed ${displayTotal} USD).`,
+        metadata: {
+          orderRef: orderToReturn.order_ref,
+          paymentReference: cleanRef,
+          paymentMode: expectedMode,
+          totalNgn: orderToReturn.total_amount,
+          displayUsd: orderToReturn.usd_display_price,
+        },
+      });
+
+      sendAdminAlertEmail({
+        subject: `New Auggie Tech Paid Order: ${orderToReturn.order_ref}${expectedMode === 'test' ? ' [TEST MODE]' : ''}`,
+        heading: 'New Paid Order Received',
+        summary: `Verified Paystack payment received from ${orderToReturn.customer_name} (${orderToReturn.email}).`,
+        details: [
+          { label: 'Order Reference', value: orderToReturn.order_ref },
+          { label: 'Customer', value: `${orderToReturn.customer_name} (${orderToReturn.city}, ${orderToReturn.country})` },
+          { label: 'Amount Paid (Paystack)', value: `${paidNgnFormatted} NGN` },
+          { label: 'Displayed Storefront Price', value: `${displayTotal} USD` },
+          { label: 'Paystack Ref', value: cleanRef },
+          { label: 'Mode', value: expectedMode.toUpperCase() },
+        ],
+      }).catch(() => undefined);
+
       await sendOrderLifecycleEmail(orderToReturn, 'order_confirmed').catch((err) => {
         console.warn('[Paystack Verify] Confirmation email warning:', err);
       });
@@ -661,6 +1072,10 @@ async function executeFinalizeVerifiedPaystackOrder(
         const dispatchRes = await dispatchOrderRecordToCj(orderToReturn);
         if (dispatchRes.success && dispatchRes.order) {
           orderToReturn = dispatchRes.order;
+          const autoPay = await settleCjSupplierPayment(orderToReturn.order_ref, { trigger: 'auto' });
+          if (autoPay.order) {
+            orderToReturn = autoPay.order;
+          }
         }
       } catch (err: any) {
         console.error(
@@ -710,6 +1125,18 @@ async function executeFinalizeVerifiedPaystackOrder(
     gateway_response: tx?.gateway_response || null,
     paid_at: null,
   });
+
+  if (mappedStatus === 'failed') {
+    await createAdminNotification({
+      notificationKey: `payment_failed:${cleanRef}`,
+      eventType: 'webhook_error',
+      severity: 'error',
+      orderRef: draftRecord?.order_ref || null,
+      title: `Paystack Payment Failed (${cleanRef})`,
+      message: `Customer payment attempt failed (${tx?.gateway_response || 'declined'}). No order was created.`,
+      metadata: { reference: cleanRef, gatewayResponse: tx?.gateway_response || null },
+    });
+  }
 
   const friendlyMessage =
     mappedStatus === 'cancelled'
@@ -865,11 +1292,16 @@ export function createApiApp(): Express {
         const trackingUrl = effectiveTracking
           ? buildTrackingUrl(effectiveTracking, order.tracking_url)
           : order.tracking_url || null;
+        const nextSupplierPayStatus = deriveSupplierPaymentStatusFromCjStatus(
+          cjStatus,
+          order.cj_payment_status
+        );
 
         const updated = await updateOrderRecord(order.order_ref, {
           status: nextStatus,
           cj_order_id: cjOrderId || order.cj_order_id || null,
           cj_order_status: cjStatus || order.cj_order_status || null,
+          cj_payment_status: nextSupplierPayStatus,
           tracking_number: effectiveTracking || null,
           tracking_url: trackingUrl,
           logistic_name: logisticName || order.logistic_name || null,
@@ -877,9 +1309,39 @@ export function createApiApp(): Express {
 
         if (updated) {
           if (nextStatus === 'delivered') {
+            await createAdminNotification({
+              notificationKey: `order_delivered:${updated.order_ref}`,
+              eventType: 'order_delivered',
+              severity: 'success',
+              orderRef: updated.order_ref,
+              title: `Order Delivered (${updated.order_ref})`,
+              message: `Carrier confirmed delivery for ${updated.customer_name}.`,
+            });
             await sendOrderLifecycleEmail(updated, 'order_delivered');
           } else if (nextStatus === 'shipped' && updated.tracking_number) {
+            await createAdminNotification({
+              notificationKey: `order_shipped:${updated.order_ref}:${updated.tracking_number}`,
+              eventType: 'order_shipped',
+              severity: 'info',
+              orderRef: updated.order_ref,
+              title: `Tracking Assigned & Shipped (${updated.order_ref})`,
+              message: `Carrier ${logisticName || updated.logistic_name || 'Courier'} tracking: ${updated.tracking_number}`,
+            });
             await sendOrderLifecycleEmail(updated, 'order_shipped');
+          } else if (nextStatus === 'cancelled') {
+            await createAdminNotification({
+              notificationKey: `cj_order_cancelled:${updated.order_ref}`,
+              eventType: 'cj_order_failed',
+              severity: 'error',
+              orderRef: updated.order_ref,
+              title: `Supplier Order Cancelled (${updated.order_ref})`,
+              message: `Supplier webhook reported status "${cjStatus}" for order ${updated.order_ref}.`,
+            });
+            await sendOrderLifecycleEmail(updated, 'order_problem', {
+              problemReason: 'Your order experienced a fulfillment cancellation or delay and our support team is resolving it.',
+            });
+          } else if (nextStatus === 'processing' && updated.payment_status === 'paid') {
+            await sendOrderLifecycleEmail(updated, 'order_processing');
           }
         }
 
@@ -1337,9 +1799,7 @@ export function createApiApp(): Express {
         try {
           const detail = await cjClient.getOrderDetail(order.cj_order_id);
           if (detail?.code === 200 && detail?.data) {
-            const cjTrack = String(
-              detail.data.trackNumber || detail.data.trackingNumber || detail.data.logisticsTrackNumber || ''
-            ).trim();
+            const cjTrack = cjClient.extractTrackingNumberFromData(detail.data);
             const cjStatus = detail.data.orderStatus ? String(detail.data.orderStatus).trim() : '';
             const cjLogistic = detail.data.logisticName ? String(detail.data.logisticName).trim() : '';
 
@@ -1349,6 +1809,7 @@ export function createApiApp(): Express {
               const updated = await updateOrderRecord(order.order_ref, {
                 status: nextStatus,
                 cj_order_status: cjStatus || order.cj_order_status || null,
+                cj_payment_status: deriveSupplierPaymentStatusFromCjStatus(cjStatus, order.cj_payment_status),
                 tracking_number: trackNum,
                 tracking_url: trackNum ? buildTrackingUrl(trackNum, order.tracking_url) : order.tracking_url || null,
                 logistic_name: cjLogistic || order.logistic_name || null,
@@ -1390,6 +1851,42 @@ export function createApiApp(): Express {
         }
       }
 
+      const processingStatusLabel =
+        order.payment_status !== 'paid'
+          ? 'Awaiting Payment'
+          : order.status === 'delivered'
+            ? 'Completed & Delivered'
+            : order.status === 'shipped'
+              ? 'Dispatched & In Transit'
+              : order.status === 'cancelled'
+                ? 'Fulfillment Issue — Under Review'
+                : order.status === 'processing'
+                  ? 'Order Processing'
+                  : 'Payment Confirmed — Preparing Order';
+
+      const fulfilmentStatusLabel =
+        order.payment_status !== 'paid'
+          ? 'Pending Payment'
+          : order.cj_payment_status === 'supplier_payment_confirmed' ||
+              order.cj_payment_status === 'supplier_order_processing'
+            ? 'Fulfillment In Progress'
+            : order.cj_payment_status === 'awaiting_supplier_payment'
+              ? 'Scheduled for Dispatch Approval'
+              : order.cj_payment_status === 'supplier_payment_failed'
+                ? 'Under Fulfillment Review'
+                : order.payment_mode === 'test'
+                  ? 'Confirmed (Test Mode)'
+                  : 'Queued for Fulfillment';
+
+      const shippingStatusLabel =
+        order.status === 'delivered'
+          ? 'Delivered'
+          : order.status === 'shipped' && order.tracking_number
+            ? 'In Transit'
+            : order.tracking_number
+              ? 'Tracking Number Assigned'
+              : 'Not Shipped Yet';
+
       return res.json({
         order: {
           orderRef: order.order_ref,
@@ -1399,6 +1896,12 @@ export function createApiApp(): Express {
           paymentReference: order.payment_reference || null,
           paymentMode: order.payment_mode || null,
           paidAt: order.paid_at || null,
+          processingStatus: processingStatusLabel,
+          fulfilmentStatus: fulfilmentStatusLabel,
+          shippingStatus: shippingStatusLabel,
+          deliveryStatus: order.status === 'delivered' ? 'Delivered' : 'Pending',
+          usdDisplayPrice: order.usd_display_price ?? null,
+          ngnPaymentAmount: order.ngn_payment_amount ?? order.total_amount,
           productName: order.product_name,
           variantName: order.variant_name || 'Standard Edition',
           quantity: order.quantity,
@@ -1538,13 +2041,18 @@ export function createApiApp(): Express {
         }
       }
 
-      const [orders, notifications, supabaseHealth] = await Promise.all([
-        listOrdersAdmin(),
-        listNotificationsAdmin(),
-        checkSupabaseHealth(),
-      ]);
+      const [orders, notifications, adminNotifications, paymentTransactions, supabaseHealth] =
+        await Promise.all([
+          listOrdersAdmin(),
+          listNotificationsAdmin(),
+          listAdminNotifications(),
+          listPaymentTransactionsAdmin(),
+          checkSupabaseHealth(),
+        ]);
 
       const emailStatus = getEmailProviderStatus();
+      const orderStats = computeOrderKpiStats(orders, paymentTransactions);
+      const unreadAdminAlertsCount = adminNotifications.filter((n) => !n.is_read).length;
 
       let cjBalance: { amount?: number; currency?: string } | null = null;
       if (cjClient.hasApiKey()) {
@@ -1565,11 +2073,18 @@ export function createApiApp(): Express {
         cjIntlFreight,
         cjBalance,
         orders,
+        orderStats,
+        paymentTransactions,
         notifications,
+        adminNotifications,
+        unreadAdminAlertsCount,
         integrations: {
           cjConfigured: cjClient.hasApiKey(),
+          cjPayType: Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3,
           supabaseAdminConfigured: supabaseHealth.configured,
           supabaseSchemaReady: supabaseHealth.schemaReady,
+          supabaseMissingTables: supabaseHealth.missingTables,
+          supabasePendingColumns: supabaseHealth.pendingColumns,
           supabaseError: supabaseHealth.error,
           emailConfigured: emailStatus.configured,
           emailProvider: emailStatus.provider,
@@ -1581,6 +2096,41 @@ export function createApiApp(): Express {
       });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to load admin dashboard.' });
+    }
+  });
+
+  app.get('/api/admin/notifications', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const adminNotifications = await listAdminNotifications();
+      return res.json({
+        notifications: adminNotifications,
+        unreadCount: adminNotifications.filter((n) => !n.is_read).length,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed loading admin notifications.' });
+    }
+  });
+
+  app.post('/api/admin/notifications/read', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const id = req.body?.id ? String(req.body.id).trim() : undefined;
+      const all = Boolean(req.body?.all === true);
+      const updated = await markAdminNotificationRead(id, all);
+      return res.json({
+        notifications: updated,
+        unreadCount: updated.filter((n) => !n.is_read).length,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed marking notifications as read.' });
+    }
+  });
+
+  app.get('/api/admin/payments', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const paymentTransactions = await listPaymentTransactionsAdmin();
+      return res.json({ paymentTransactions });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed loading payment history.' });
     }
   });
 
@@ -1770,24 +2320,35 @@ export function createApiApp(): Express {
   app.post('/api/admin/orders/:orderRef/pay-cj-balance', requireAdmin, async (req: Request, res: Response) => {
     try {
       const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
-      const order = await getOrderByRef(orderRef);
-      if (!order) {
-        return res.status(404).json({ error: 'Order not found.' });
-      }
-      if (!order.cj_order_id) {
-        return res.status(400).json({ error: 'Order must be created in CJdropshipping before balance payment.' });
-      }
-      const payRes = await cjClient.payBalance(order.cj_order_id);
-      if (!payRes.success) {
-        return res.status(400).json({
-          error: payRes.error || 'CJ balance payment failed. Ensure your CJ Wallet has sufficient USD funds.',
-          raw: payRes.data,
+      const allowTestMode = Boolean(req.body?.allowTestMode === true);
+      const settleRes = await settleCjSupplierPayment(orderRef, {
+        trigger: 'admin',
+        allowTestMode,
+      });
+
+      if (!settleRes.success) {
+        return res.status(settleRes.order ? 400 : 404).json({
+          error:
+            settleRes.error ||
+            'CJ balance payment failed. Ensure your CJ Wallet has sufficient USD funds.',
+          manualRequired: Boolean(settleRes.manualRequired),
+          supplierDueUsd: settleRes.supplierDueUsd,
+          availableBalanceUsd: settleRes.availableBalanceUsd,
+          supplierPaymentStatus: settleRes.supplierPaymentStatus,
+          order: settleRes.order || null,
+          raw: settleRes.raw,
         });
       }
-      const updated = await updateOrderRecord(orderRef, {
-        cj_order_status: 'PAID',
+
+      return res.json({
+        success: true,
+        alreadyPaid: Boolean(settleRes.alreadyPaid),
+        supplierDueUsd: settleRes.supplierDueUsd,
+        availableBalanceUsd: settleRes.availableBalanceUsd,
+        supplierPaymentStatus: settleRes.supplierPaymentStatus,
+        order: settleRes.order,
+        raw: settleRes.raw,
       });
-      return res.json({ success: true, order: updated, raw: payRes.data });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to process CJ balance payment.' });
     }
@@ -1804,14 +2365,7 @@ export function createApiApp(): Express {
         return res.status(400).json({ error: 'Order has not been dispatched to CJdropshipping yet.' });
       }
       const detail = await cjClient.getOrderDetail(order.cj_order_id);
-      const cjTrack = String(
-        detail?.data?.trackingNumber ||
-          detail?.data?.trackNumber ||
-          detail?.data?.logisticsTrackNumber ||
-          detail?.data?.waybillNumber ||
-          detail?.data?.billCode ||
-          ''
-      ).trim();
+      const cjTrack = cjClient.extractTrackingNumberFromData(detail?.data);
       const cjStatus = detail?.data?.orderStatus ? String(detail.data.orderStatus).trim() : '';
       const cjLogistic = detail?.data?.logisticName ? String(detail.data.logisticName).trim() : '';
 
@@ -1821,6 +2375,7 @@ export function createApiApp(): Express {
       const updated = await updateOrderRecord(orderRef, {
         status: nextStatus,
         cj_order_status: cjStatus || order.cj_order_status || null,
+        cj_payment_status: deriveSupplierPaymentStatusFromCjStatus(cjStatus, order.cj_payment_status),
         tracking_number: trackNum,
         tracking_url: trackNum ? buildTrackingUrl(trackNum, order.tracking_url) : order.tracking_url || null,
         logistic_name: cjLogistic || order.logistic_name || null,
@@ -1829,9 +2384,29 @@ export function createApiApp(): Express {
       let emailResult = null;
       if (updated) {
         if (nextStatus === 'delivered') {
+          await createAdminNotification({
+            notificationKey: `order_delivered:${updated.order_ref}`,
+            eventType: 'order_delivered',
+            severity: 'success',
+            orderRef: updated.order_ref,
+            title: `Order Delivered (${updated.order_ref})`,
+            message: `CJ confirmed delivery for ${updated.customer_name}.`,
+          });
           emailResult = await sendOrderLifecycleEmail(updated, 'order_delivered');
         } else if (nextStatus === 'shipped' && updated.tracking_number) {
+          await createAdminNotification({
+            notificationKey: `order_shipped:${updated.order_ref}:${updated.tracking_number}`,
+            eventType: 'order_shipped',
+            severity: 'info',
+            orderRef: updated.order_ref,
+            title: `Shipped & Tracking Synced (${updated.order_ref})`,
+            message: `Tracking number: ${updated.tracking_number}`,
+          });
           emailResult = await sendOrderLifecycleEmail(updated, 'order_shipped');
+        } else if (nextStatus === 'cancelled') {
+          emailResult = await sendOrderLifecycleEmail(updated, 'order_problem', {
+            problemReason: 'Your order experienced a fulfillment status update and our support team is reviewing it.',
+          });
         }
       }
 

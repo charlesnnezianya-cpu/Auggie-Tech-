@@ -31,6 +31,12 @@ interface TrackedOrder {
   paymentReference?: string | null;
   paymentMode?: 'test' | 'live' | null;
   paidAt?: string | null;
+  processingStatus?: string;
+  fulfilmentStatus?: string;
+  shippingStatus?: string;
+  deliveryStatus?: string;
+  usdDisplayPrice?: number | null;
+  ngnPaymentAmount?: number | null;
   productName: string;
   variantName: string;
   quantity: number;
@@ -288,6 +294,46 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Live Order & Fulfilment Status Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Processing Status
+                </span>
+                <span className="text-white font-bold mt-1 block">
+                  {trackedOrder.processingStatus || trackedOrder.status}
+                </span>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Fulfillment Status
+                </span>
+                <span className="text-cyan-300 font-bold mt-1 block">
+                  {trackedOrder.fulfilmentStatus || 'Processing'}
+                </span>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Shipping Status
+                </span>
+                <span className="text-white font-bold mt-1 block">
+                  {trackedOrder.shippingStatus || (trackedOrder.trackingNumber ? 'Shipped' : 'Not Shipped Yet')}
+                </span>
+              </div>
+              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Delivery Status
+                </span>
+                <span
+                  className={`font-bold mt-1 block ${
+                    trackedOrder.status === 'delivered' ? 'text-emerald-400' : 'text-slate-200'
+                  }`}
+                >
+                  {trackedOrder.deliveryStatus || (trackedOrder.status === 'delivered' ? 'Delivered' : 'Pending')}
+                </span>
               </div>
             </div>
 

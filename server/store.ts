@@ -1,9 +1,18 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
 export type SupportedCurrency = 'USD' | 'NGN' | 'GBP' | 'EUR' | 'CAD';
+
+export type SupplierPaymentStatus =
+  | 'not_dispatched'
+  | 'awaiting_supplier_payment'
+  | 'supplier_payment_processing'
+  | 'supplier_payment_confirmed'
+  | 'supplier_payment_failed'
+  | 'supplier_order_processing';
 
 export interface CurrencyConfig {
   code: SupportedCurrency;
@@ -54,13 +63,18 @@ export interface OrderRecord {
   country_code?: string;
   postal_code: string;
   product_name: string;
+  cj_product_id?: string | null;
   variant_id?: string | null;
   variant_sku?: string | null;
   variant_name?: string | null;
   quantity: number;
   currency: SupportedCurrency;
   unit_price: number;
+  usd_display_price?: number | null;
+  original_usd_price?: number | null;
+  ngn_payment_amount?: number | null;
   supplier_cost_usd?: number | null;
+  supplier_shipping_cost_usd?: number | null;
   shipping_method?: string | null;
   shipping_cost: number;
   total_amount: number;
@@ -72,6 +86,9 @@ export interface OrderRecord {
   paid_at?: string | null;
   cj_order_id?: string | null;
   cj_order_status?: string | null;
+  cj_payment_status?: SupplierPaymentStatus | null;
+  cj_payment_error?: string | null;
+  cj_paid_at?: string | null;
   cj_dispatched_at?: string | null;
   cj_dispatch_error?: string | null;
   tracking_number?: string | null;
@@ -80,8 +97,10 @@ export interface OrderRecord {
   idempotency_key?: string | null;
   prepared_cj_payload?: Record<string, unknown> | null;
   notified_order_confirmed_at?: string | null;
+  notified_processing_at?: string | null;
   notified_shipped_at?: string | null;
   notified_delivered_at?: string | null;
+  notified_problem_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -103,12 +122,43 @@ export interface PendingPaymentSession {
 
 export interface NotificationLogRecord {
   order_ref: string;
-  event_type: 'order_confirmed' | 'order_shipped' | 'order_delivered';
+  event_type:
+    | 'order_confirmed'
+    | 'order_processing'
+    | 'order_shipped'
+    | 'order_delivered'
+    | 'order_problem';
   recipient_email: string;
   provider: string;
   status: 'sent' | 'skipped_not_configured' | 'failed';
   error_message?: string | null;
   sent_at: string;
+}
+
+export type AdminNotificationEventType =
+  | 'new_paid_order'
+  | 'cj_order_created'
+  | 'cj_order_failed'
+  | 'awaiting_supplier_payment'
+  | 'supplier_payment_confirmed'
+  | 'supplier_payment_failed'
+  | 'tracking_updated'
+  | 'order_shipped'
+  | 'order_delivered'
+  | 'webhook_error';
+
+export interface AdminNotificationRecord {
+  id: string;
+  notification_key: string;
+  event_type: AdminNotificationEventType;
+  severity: 'info' | 'success' | 'warning' | 'error';
+  order_ref?: string | null;
+  title: string;
+  message: string;
+  metadata?: Record<string, unknown> | null;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
 }
 
 export interface PaymentTransactionRecord {
@@ -152,7 +202,9 @@ interface PersistedState {
   adminPasswordHash: string | null;
   orders: OrderRecord[];
   notifications: NotificationLogRecord[];
+  adminNotifications: AdminNotificationRecord[];
   paymentSessions: PendingPaymentSession[];
+  paymentTransactions: PaymentTransactionRecord[];
 }
 
 const LOCAL_STATE_PATH = path.join(os.tmpdir(), 'auggie_tech_store_state.json');
@@ -181,6 +233,7 @@ export async function checkSupabaseHealth(): Promise<{
   configured: boolean;
   schemaReady: boolean;
   missingTables: string[];
+  pendingColumns: string[];
   error: string | null;
 }> {
   const sb = getSupabaseAdmin();
@@ -189,15 +242,23 @@ export async function checkSupabaseHealth(): Promise<{
       configured: false,
       schemaReady: false,
       missingTables: [],
+      pendingColumns: [],
       error: 'VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.',
     };
   }
 
-  const tables = ['orders', 'order_notifications', 'store_settings', 'payment_transactions'];
+  const requiredTables = [
+    'orders',
+    'order_notifications',
+    'store_settings',
+    'payment_transactions',
+    'admin_notifications',
+  ];
   const missingTables: string[] = [];
+  const pendingColumns: string[] = [];
   let lastError: string | null = null;
 
-  for (const table of tables) {
+  for (const table of requiredTables) {
     try {
       const { error } = await sb.from(table).select('*').limit(1);
       if (error) {
@@ -210,14 +271,48 @@ export async function checkSupabaseHealth(): Promise<{
     }
   }
 
+  if (!missingTables.includes('orders')) {
+    const newOrderCols = [
+      'usd_display_price',
+      'original_usd_price',
+      'ngn_payment_amount',
+      'cj_product_id',
+      'supplier_shipping_cost_usd',
+      'cj_payment_status',
+      'cj_payment_error',
+      'cj_paid_at',
+      'notified_processing_at',
+      'notified_problem_at',
+    ];
+    for (const col of newOrderCols) {
+      try {
+        const { error } = await sb.from('orders').select(col).limit(1);
+        if (error) {
+          pendingColumns.push(`orders.${col}`);
+        }
+      } catch {
+        pendingColumns.push(`orders.${col}`);
+      }
+    }
+  }
+
+  const issues: string[] = [];
+  if (missingTables.length > 0) {
+    issues.push(`Missing Supabase tables (${missingTables.join(', ')}).`);
+  }
+  if (pendingColumns.length > 0) {
+    issues.push(`New schema columns pending migration (${pendingColumns.join(', ')}).`);
+  }
+  if (issues.length > 0) {
+    issues.push('Run the latest supabase-schema.sql in your Supabase SQL Editor.');
+  }
+
   return {
     configured: true,
-    schemaReady: missingTables.length === 0,
+    schemaReady: missingTables.length === 0 && pendingColumns.length === 0,
     missingTables,
-    error:
-      missingTables.length > 0
-        ? `Missing Supabase tables (${missingTables.join(', ')}). Run supabase-schema.sql in your Supabase SQL Editor.`
-        : lastError,
+    pendingColumns,
+    error: issues.length > 0 ? issues.join(' ') : lastError,
   };
 }
 
@@ -231,7 +326,9 @@ function loadLocalState(): PersistedState {
         adminPasswordHash: parsed.adminPasswordHash || null,
         orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
         paymentSessions: Array.isArray(parsed.paymentSessions) ? parsed.paymentSessions : [],
+        paymentTransactions: Array.isArray(parsed.paymentTransactions) ? parsed.paymentTransactions : [],
       };
     }
   } catch (err) {
@@ -242,7 +339,9 @@ function loadLocalState(): PersistedState {
     adminPasswordHash: null,
     orders: [],
     notifications: [],
+    adminNotifications: [],
     paymentSessions: [],
+    paymentTransactions: [],
   };
 }
 
@@ -313,7 +412,6 @@ function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
     (!config.defaultCurrency || config.defaultCurrency === 'USD') &&
     noCustomOverrides;
 
-  // Migrate previous pre-USD-display seed (baseSellingPriceUsd: 27.5, defaultCurrency: 'NGN', without displayPriceUsd)
   const isPreviousNgnSeed =
     config.displayPriceUsd === undefined &&
     config.originalDisplayPriceUsd === undefined &&
@@ -324,9 +422,10 @@ function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
 }
 
 function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
-  const baseCurrencies = Array.isArray(stored.currencies) && stored.currencies.length > 0
-    ? stored.currencies
-    : DEFAULT_PRICING_CONFIG.currencies;
+  const baseCurrencies =
+    Array.isArray(stored.currencies) && stored.currencies.length > 0
+      ? stored.currencies
+      : DEFAULT_PRICING_CONFIG.currencies;
 
   const ngnEntry = baseCurrencies.find((c) => c.code === 'NGN');
   const resolvedNgn =
@@ -377,6 +476,30 @@ function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
   };
 }
 
+function hydrateOrderRecord(raw: OrderRecord): OrderRecord {
+  const payload = (raw.prepared_cj_payload || {}) as Record<string, any>;
+  const pricingMeta = (payload._auggieMeta || {}) as Record<string, any>;
+  return {
+    ...raw,
+    usd_display_price: raw.usd_display_price ?? pricingMeta.usd_display_price ?? null,
+    original_usd_price: raw.original_usd_price ?? pricingMeta.original_usd_price ?? null,
+    ngn_payment_amount: raw.ngn_payment_amount ?? pricingMeta.ngn_payment_amount ?? null,
+    cj_product_id: raw.cj_product_id ?? pricingMeta.cj_product_id ?? null,
+    supplier_shipping_cost_usd:
+      raw.supplier_shipping_cost_usd ?? pricingMeta.supplier_shipping_cost_usd ?? null,
+    cj_payment_status:
+      raw.cj_payment_status ??
+      pricingMeta.cj_payment_status ??
+      (raw.cj_order_status === 'PAID'
+        ? 'supplier_payment_confirmed'
+        : raw.cj_order_id
+          ? 'awaiting_supplier_payment'
+          : 'not_dispatched'),
+    cj_payment_error: raw.cj_payment_error ?? pricingMeta.cj_payment_error ?? null,
+    cj_paid_at: raw.cj_paid_at ?? pricingMeta.cj_paid_at ?? null,
+  };
+}
+
 export async function getPricingConfig(): Promise<PricingConfig> {
   const sb = getSupabaseAdmin();
   if (sb) {
@@ -393,7 +516,6 @@ export async function getPricingConfig(): Promise<PricingConfig> {
         }
       }
       if (!error) {
-        // Persist initial $31.50 USD display / ₦44,000 NGN Paystack store pricing in Supabase
         const seeded = { ...DEFAULT_PRICING_CONFIG, updatedAt: new Date().toISOString() };
         await sb.from('store_settings').upsert({
           key: 'pricing_config',
@@ -406,7 +528,7 @@ export async function getPricingConfig(): Promise<PricingConfig> {
         return seeded;
       }
     } catch {
-      // Fallback gracefully if store_settings table hasn't been created in Supabase yet
+      // Fallback gracefully
     }
   }
   const localPricing = loadLocalState().pricing;
@@ -461,8 +583,7 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
       ? next.currencies
       : current.currencies
     ).map((c) => {
-      const fallback =
-        current.currencies.find((cur) => cur.code === c.code) || c;
+      const fallback = current.currencies.find((cur) => cur.code === c.code) || c;
       const rate =
         typeof c.exchangeRateFromUsd === 'number' &&
         Number.isFinite(c.exchangeRateFromUsd) &&
@@ -561,7 +682,7 @@ export async function getStoredAdminHash(): Promise<string | null> {
         return (data.value as any).hash;
       }
     } catch {
-      // Fallback to local state
+      // Fallback
     }
   }
   return loadLocalState().adminPasswordHash;
@@ -599,15 +720,15 @@ export async function getOrderByPaymentRef(paymentRef: string): Promise<OrderRec
         .eq('payment_reference', cleanRef)
         .maybeSingle();
       if (!error && data) {
-        return data as OrderRecord;
+        return hydrateOrderRecord(data as OrderRecord);
       }
     } catch {
-      // Fallback to local state
+      // Fallback
     }
   }
 
   const local = loadLocalState().orders.find((o) => o.payment_reference === cleanRef);
-  return local || null;
+  return local ? hydrateOrderRecord(local) : null;
 }
 
 export async function getOrderByIdempotencyKey(idempotencyKey: string): Promise<OrderRecord | null> {
@@ -623,15 +744,15 @@ export async function getOrderByIdempotencyKey(idempotencyKey: string): Promise<
         .eq('idempotency_key', cleanKey)
         .maybeSingle();
       if (!error && data) {
-        return data as OrderRecord;
+        return hydrateOrderRecord(data as OrderRecord);
       }
     } catch {
-      // Fallback to local state
+      // Fallback
     }
   }
 
   const local = loadLocalState().orders.find((o) => o.idempotency_key === cleanKey);
-  return local || null;
+  return local ? hydrateOrderRecord(local) : null;
 }
 
 export async function savePendingPaymentSession(session: PendingPaymentSession): Promise<void> {
@@ -652,7 +773,7 @@ export async function savePendingPaymentSession(session: PendingPaymentSession):
         updated_at: session.updatedAt,
       });
     } catch {
-      // Optional table mirror
+      // Optional mirror
     }
   }
 }
@@ -691,6 +812,18 @@ export async function recordPaymentTransaction(
     updated_at: new Date().toISOString(),
   };
 
+  const state = loadLocalState();
+  const idx = state.paymentTransactions.findIndex(
+    (p) => p.payment_reference === record.payment_reference
+  );
+  if (idx >= 0) {
+    state.paymentTransactions[idx] = record;
+  } else {
+    state.paymentTransactions.unshift(record);
+  }
+  state.paymentTransactions = state.paymentTransactions.slice(0, 200);
+  saveLocalState(state);
+
   const sb = getSupabaseAdmin();
   if (!sb) return false;
 
@@ -703,7 +836,7 @@ export async function recordPaymentTransaction(
       synced = true;
     }
   } catch {
-    // Table may not be migrated yet; mirror cleanly into store_settings below
+    // Table mirror below handles pre-migration environments
   }
 
   try {
@@ -716,10 +849,42 @@ export async function recordPaymentTransaction(
       synced = true;
     }
   } catch {
-    // Ignore optional fallback failure
+    // Ignore
   }
 
   return synced;
+}
+
+export async function listPaymentTransactionsAdmin(limit = 100): Promise<PaymentTransactionRecord[]> {
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('payment_transactions')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data)) {
+        return data as PaymentTransactionRecord[];
+      }
+    } catch {
+      // Fallback to store_settings mirror
+    }
+    try {
+      const { data, error } = await sb
+        .from('store_settings')
+        .select('value')
+        .like('key', 'paystack_payment_%')
+        .order('updated_at', { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map((row: any) => row.value as PaymentTransactionRecord);
+      }
+    } catch {
+      // Fallback local
+    }
+  }
+  return loadLocalState().paymentTransactions.slice(0, limit);
 }
 
 export async function updatePendingPaymentSession(
@@ -749,60 +914,92 @@ function extractMissingColumnName(message: string): string | null {
   return genericMatch?.[1] || null;
 }
 
+function attachOrderMetaToCjPayload(record: OrderRecord): Record<string, unknown> {
+  const base =
+    record.prepared_cj_payload && typeof record.prepared_cj_payload === 'object'
+      ? { ...record.prepared_cj_payload }
+      : {};
+  base._auggieMeta = {
+    usd_display_price: record.usd_display_price ?? null,
+    original_usd_price: record.original_usd_price ?? null,
+    ngn_payment_amount: record.ngn_payment_amount ?? null,
+    cj_product_id: record.cj_product_id ?? null,
+    supplier_shipping_cost_usd: record.supplier_shipping_cost_usd ?? null,
+    cj_payment_status: record.cj_payment_status ?? 'not_dispatched',
+    cj_payment_error: record.cj_payment_error ?? null,
+    cj_paid_at: record.cj_paid_at ?? null,
+  };
+  return base;
+}
+
 export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
   order: OrderRecord;
   deduplicated: boolean;
   supabaseSynced: boolean;
 }> {
   const state = loadLocalState();
+  const enrichedRecord: OrderRecord = {
+    ...record,
+    prepared_cj_payload: attachOrderMetaToCjPayload(record),
+  };
 
-  if (record.payment_reference) {
+  if (enrichedRecord.payment_reference) {
     const existingByPayRef = state.orders.find(
-      (o) => o.payment_reference === record.payment_reference
+      (o) => o.payment_reference === enrichedRecord.payment_reference
     );
     if (existingByPayRef) {
-      return { order: existingByPayRef, deduplicated: true, supabaseSynced: false };
+      return { order: hydrateOrderRecord(existingByPayRef), deduplicated: true, supabaseSynced: false };
     }
   }
 
-  if (record.idempotency_key) {
-    const existingLocal = state.orders.find((o) => o.idempotency_key === record.idempotency_key);
+  if (enrichedRecord.idempotency_key) {
+    const existingLocal = state.orders.find((o) => o.idempotency_key === enrichedRecord.idempotency_key);
     if (existingLocal) {
-      return { order: existingLocal, deduplicated: true, supabaseSynced: false };
+      return { order: hydrateOrderRecord(existingLocal), deduplicated: true, supabaseSynced: false };
     }
   }
 
   let supabaseSynced = false;
+  let storedFromSb: OrderRecord | null = null;
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
-      if (record.payment_reference) {
+      if (enrichedRecord.payment_reference) {
         const { data: existingPaySb, error: payLookupErr } = await sb
           .from('orders')
           .select('*')
-          .eq('payment_reference', record.payment_reference)
+          .eq('payment_reference', enrichedRecord.payment_reference)
           .maybeSingle();
         if (!payLookupErr && existingPaySb) {
-          return { order: existingPaySb as OrderRecord, deduplicated: true, supabaseSynced: true };
+          return {
+            order: hydrateOrderRecord(existingPaySb as OrderRecord),
+            deduplicated: true,
+            supabaseSynced: true,
+          };
         }
       }
 
-      if (record.idempotency_key) {
+      if (enrichedRecord.idempotency_key) {
         const { data: existingSb, error: lookupErr } = await sb
           .from('orders')
           .select('*')
-          .eq('idempotency_key', record.idempotency_key)
+          .eq('idempotency_key', enrichedRecord.idempotency_key)
           .maybeSingle();
         if (!lookupErr && existingSb) {
-          return { order: existingSb as OrderRecord, deduplicated: true, supabaseSynced: true };
+          return {
+            order: hydrateOrderRecord(existingSb as OrderRecord),
+            deduplicated: true,
+            supabaseSynced: true,
+          };
         }
       }
 
-      const payloadToInsert: Record<string, unknown> = { ...record };
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const { error } = await sb.from('orders').insert([payloadToInsert]);
+      const payloadToInsert: Record<string, unknown> = { ...enrichedRecord };
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const { data, error } = await sb.from('orders').insert([payloadToInsert]).select('*').maybeSingle();
         if (!error) {
           supabaseSynced = true;
+          if (data) storedFromSb = hydrateOrderRecord(data as OrderRecord);
           break;
         }
         const missingCol = extractMissingColumnName(error.message);
@@ -833,9 +1030,10 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
     }
   }
 
-  state.orders.unshift(record);
+  const finalOrder = storedFromSb ? hydrateOrderRecord({ ...enrichedRecord, ...storedFromSb }) : hydrateOrderRecord(enrichedRecord);
+  state.orders.unshift(finalOrder);
   saveLocalState(state);
-  return { order: record, deduplicated: false, supabaseSynced };
+  return { order: finalOrder, deduplicated: false, supabaseSynced };
 }
 
 export async function getOrderByRef(orderRef: string): Promise<OrderRecord | null> {
@@ -848,12 +1046,12 @@ export async function getOrderByRef(orderRef: string): Promise<OrderRecord | nul
       .ilike('order_ref', cleanRef)
       .maybeSingle();
     if (!error && data) {
-      return data as OrderRecord;
+      return hydrateOrderRecord(data as OrderRecord);
     }
   }
 
   const local = loadLocalState().orders.find((o) => o.order_ref.toUpperCase() === cleanRef);
-  return local || null;
+  return local ? hydrateOrderRecord(local) : null;
 }
 
 export async function getOrderByCjOrderId(cjOrderId: string): Promise<OrderRecord | null> {
@@ -866,12 +1064,12 @@ export async function getOrderByCjOrderId(cjOrderId: string): Promise<OrderRecor
       .eq('cj_order_id', cleanId)
       .maybeSingle();
     if (!error && data) {
-      return data as OrderRecord;
+      return hydrateOrderRecord(data as OrderRecord);
     }
   }
 
   const local = loadLocalState().orders.find((o) => o.cj_order_id === cleanId);
-  return local || null;
+  return local ? hydrateOrderRecord(local) : null;
 }
 
 export async function listOrdersAdmin(): Promise<OrderRecord[]> {
@@ -884,29 +1082,56 @@ export async function listOrdersAdmin(): Promise<OrderRecord[]> {
       .order('created_at', { ascending: false })
       .limit(100);
     if (!error && Array.isArray(data)) {
-      return data as OrderRecord[];
+      return data.map((row) => hydrateOrderRecord(row as OrderRecord));
     }
   }
-  return state.orders;
+  return state.orders.map(hydrateOrderRecord);
 }
 
 export async function updateOrderRecord(orderRef: string, patch: Partial<OrderRecord>): Promise<OrderRecord | null> {
   const cleanRef = orderRef.trim().toUpperCase();
   const updatedAt = new Date().toISOString();
 
+  const existingOrder = await getOrderByRef(cleanRef);
+  const nextCombined: Partial<OrderRecord> = existingOrder
+    ? { ...existingOrder, ...patch, updated_at: updatedAt }
+    : { ...patch, updated_at: updatedAt };
+
+  const enrichedPayload = existingOrder
+    ? attachOrderMetaToCjPayload(nextCombined as OrderRecord)
+    : undefined;
+
   const state = loadLocalState();
   const idx = state.orders.findIndex((o) => o.order_ref.toUpperCase() === cleanRef);
   let merged: OrderRecord | null = null;
   if (idx >= 0) {
-    merged = { ...state.orders[idx], ...patch, updated_at: updatedAt };
+    merged = hydrateOrderRecord({
+      ...state.orders[idx],
+      ...patch,
+      ...(enrichedPayload ? { prepared_cj_payload: enrichedPayload } : {}),
+      updated_at: updatedAt,
+    });
     state.orders[idx] = merged;
+    saveLocalState(state);
+  } else if (existingOrder) {
+    merged = hydrateOrderRecord({
+      ...existingOrder,
+      ...patch,
+      ...(enrichedPayload ? { prepared_cj_payload: enrichedPayload } : {}),
+      updated_at: updatedAt,
+    });
+    state.orders.unshift(merged);
     saveLocalState(state);
   }
 
   const sb = getSupabaseAdmin();
   if (sb) {
-    const updatePayload: Record<string, unknown> = { ...patch, updated_at: updatedAt };
-    for (let attempt = 0; attempt < 10; attempt++) {
+    const updatePayload: Record<string, unknown> = {
+      ...patch,
+      ...(enrichedPayload ? { prepared_cj_payload: enrichedPayload } : {}),
+      updated_at: updatedAt,
+    };
+    for (let attempt = 0; attempt < 24; attempt++) {
       const { data, error } = await sb
         .from('orders')
         .update(updatePayload)
@@ -914,7 +1139,14 @@ export async function updateOrderRecord(orderRef: string, patch: Partial<OrderRe
         .select('*')
         .maybeSingle();
       if (!error && data) {
-        return data as OrderRecord;
+        const hydrated = hydrateOrderRecord(data as OrderRecord);
+        const s2 = loadLocalState();
+        const i2 = s2.orders.findIndex((o) => o.order_ref.toUpperCase() === cleanRef);
+        if (i2 >= 0) {
+          s2.orders[i2] = hydrated;
+          saveLocalState(s2);
+        }
+        return hydrated;
       }
       if (error) {
         const missingCol = extractMissingColumnName(error.message);
@@ -957,7 +1189,7 @@ export async function hasNotificationBeenSent(
         .maybeSingle();
       if (data) return true;
     } catch {
-      // Table may not be migrated yet
+      // ignore
     }
   }
 
@@ -1003,4 +1235,202 @@ export async function listNotificationsAdmin(): Promise<NotificationLogRecord[]>
     }
   }
   return loadLocalState().notifications;
+}
+
+// ------------------------------------------------------------------
+// Persistent Admin Notifications (Table + Store Settings Mirror + Local)
+// ------------------------------------------------------------------
+
+export async function createAdminNotification(input: {
+  notificationKey: string;
+  eventType: AdminNotificationEventType;
+  severity: 'info' | 'success' | 'warning' | 'error';
+  orderRef?: string | null;
+  title: string;
+  message: string;
+  metadata?: Record<string, unknown> | null;
+}): Promise<{ created: boolean; notification: AdminNotificationRecord }> {
+  const now = new Date().toISOString();
+  const cleanKey = input.notificationKey.trim();
+
+  const record: AdminNotificationRecord = {
+    id: crypto.randomUUID(),
+    notification_key: cleanKey,
+    event_type: input.eventType,
+    severity: input.severity,
+    order_ref: input.orderRef ? input.orderRef.trim().toUpperCase() : null,
+    title: input.title,
+    message: input.message,
+    metadata: input.metadata || {},
+    is_read: false,
+    read_at: null,
+    created_at: now,
+  };
+
+  const state = loadLocalState();
+  const existingLocal = state.adminNotifications.find((n) => n.notification_key === cleanKey);
+  if (existingLocal) {
+    return { created: false, notification: existingLocal };
+  }
+  state.adminNotifications.unshift(record);
+  state.adminNotifications = state.adminNotifications.slice(0, 150);
+  saveLocalState(state);
+
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    let tableStored = false;
+    try {
+      const { data: existingSb, error: lookupErr } = await sb
+        .from('admin_notifications')
+        .select('*')
+        .eq('notification_key', cleanKey)
+        .maybeSingle();
+      if (!lookupErr && existingSb) {
+        return { created: false, notification: existingSb as AdminNotificationRecord };
+      }
+
+      const { data: inserted, error: insertErr } = await sb
+        .from('admin_notifications')
+        .insert([
+          {
+            notification_key: record.notification_key,
+            event_type: record.event_type,
+            severity: record.severity,
+            order_ref: record.order_ref,
+            title: record.title,
+            message: record.message,
+            metadata: record.metadata,
+            is_read: false,
+            created_at: record.created_at,
+          },
+        ])
+        .select('*')
+        .maybeSingle();
+
+      if (!insertErr && inserted) {
+        tableStored = true;
+        return { created: true, notification: inserted as AdminNotificationRecord };
+      }
+    } catch {
+      // admin_notifications table may not be migrated yet; fall through to store_settings mirror
+    }
+
+    if (!tableStored) {
+      try {
+        const { data: mirrorRow } = await sb
+          .from('store_settings')
+          .select('value')
+          .eq('key', 'admin_alert_feed')
+          .maybeSingle();
+        const existingFeed: AdminNotificationRecord[] = Array.isArray((mirrorRow?.value as any)?.items)
+          ? (mirrorRow?.value as any).items
+          : [];
+        if (existingFeed.some((item) => item.notification_key === cleanKey)) {
+          const found = existingFeed.find((item) => item.notification_key === cleanKey)!;
+          return { created: false, notification: found };
+        }
+        const nextFeed = [record, ...existingFeed].slice(0, 150);
+        await sb.from('store_settings').upsert({
+          key: 'admin_alert_feed',
+          value: { items: nextFeed },
+          updated_at: now,
+        });
+      } catch {
+        // Ignore mirror warning
+      }
+    }
+  }
+
+  return { created: true, notification: record };
+}
+
+export async function listAdminNotifications(limit = 80): Promise<AdminNotificationRecord[]> {
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('admin_notifications')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data)) {
+        return data as AdminNotificationRecord[];
+      }
+    } catch {
+      // Fallback to store_settings mirror
+    }
+
+    try {
+      const { data, error } = await sb
+        .from('store_settings')
+        .select('value')
+        .eq('key', 'admin_alert_feed')
+        .maybeSingle();
+      if (!error && Array.isArray((data?.value as any)?.items)) {
+        return ((data?.value as any).items as AdminNotificationRecord[]).slice(0, limit);
+      }
+    } catch {
+      // Fallback to local
+    }
+  }
+
+  return loadLocalState().adminNotifications.slice(0, limit);
+}
+
+export async function markAdminNotificationRead(
+  notificationId?: string,
+  markAll = false
+): Promise<AdminNotificationRecord[]> {
+  const now = new Date().toISOString();
+  const state = loadLocalState();
+  state.adminNotifications = state.adminNotifications.map((n) => {
+    if (markAll || (notificationId && (n.id === notificationId || n.notification_key === notificationId))) {
+      return { ...n, is_read: true, read_at: n.read_at || now };
+    }
+    return n;
+  });
+  saveLocalState(state);
+
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    try {
+      if (markAll) {
+        await sb
+          .from('admin_notifications')
+          .update({ is_read: true, read_at: now })
+          .eq('is_read', false);
+      } else if (notificationId) {
+        await sb
+          .from('admin_notifications')
+          .update({ is_read: true, read_at: now })
+          .eq('id', notificationId);
+      }
+    } catch {
+      // ignore if table pending
+    }
+
+    try {
+      const { data } = await sb
+        .from('store_settings')
+        .select('value')
+        .eq('key', 'admin_alert_feed')
+        .maybeSingle();
+      if (Array.isArray((data?.value as any)?.items)) {
+        const updatedItems = ((data?.value as any).items as AdminNotificationRecord[]).map((n) =>
+          markAll || (notificationId && (n.id === notificationId || n.notification_key === notificationId))
+            ? { ...n, is_read: true, read_at: n.read_at || now }
+            : n
+        );
+        await sb.from('store_settings').upsert({
+          key: 'admin_alert_feed',
+          value: { items: updatedItems },
+          updated_at: now,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return listAdminNotifications();
 }

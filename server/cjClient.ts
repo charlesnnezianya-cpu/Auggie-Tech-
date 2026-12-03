@@ -11,8 +11,11 @@ import path from 'path';
  */
 
 export const DEFAULT_CJ_PRODUCT_SKU = 'CJCD167028701AZ';
+const RAW_ENV_CJ_SKU = (process.env.CJ_PRODUCT_SKU || '').trim().replace(/^["']|["']$/g, '');
 export const TARGET_CJ_PRODUCT_SKU =
-  (process.env.CJ_PRODUCT_SKU || '').trim().replace(/^["']|["']$/g, '') || DEFAULT_CJ_PRODUCT_SKU;
+  RAW_ENV_CJ_SKU && RAW_ENV_CJ_SKU !== 'CJ_PRODUCT_SKU'
+    ? RAW_ENV_CJ_SKU
+    : DEFAULT_CJ_PRODUCT_SKU;
 
 interface CJAuthResponse {
   code: number;
@@ -678,14 +681,33 @@ class CJTokenManager {
     };
   }
 
-  public async resolveVariantByOptionId(optionId?: string | null): Promise<CJVariantAdmin | null> {
+  public async resolveVariantWithProduct(
+    optionId?: string | null
+  ): Promise<{ product: CJProductAdmin; variant: CJVariantAdmin } | null> {
     const prod = await this.getProductDetails(TARGET_CJ_PRODUCT_SKU);
     if (!prod.variants.length) return null;
     if (optionId && /^opt-\d+$/.test(optionId)) {
       const idx = Number(optionId.slice(4));
-      if (prod.variants[idx]) return prod.variants[idx];
+      if (prod.variants[idx]) return { product: prod, variant: prod.variants[idx] };
     }
-    return prod.variants[0];
+    return { product: prod, variant: prod.variants[0] };
+  }
+
+  public async resolveVariantByOptionId(optionId?: string | null): Promise<CJVariantAdmin | null> {
+    const resolved = await this.resolveVariantWithProduct(optionId);
+    return resolved?.variant || null;
+  }
+
+  public extractTrackingNumberFromData(data: any): string {
+    if (!data || typeof data !== 'object') return '';
+    return String(
+      data.trackingNumber ||
+        data.trackNumber ||
+        data.logisticsTrackNumber ||
+        data.waybillNumber ||
+        data.billCode ||
+        ''
+    ).trim();
   }
 
   public formatCustomerCarrierName(logisticName: string): string {

@@ -71,7 +71,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   currency,
   onTrackOrder,
 }) => {
-  const [step, setStep] = useState<'form' | 'success'>('form');
+  const [step, setStep] = useState<'form' | 'paystack' | 'success'>('form');
   const [selectedCountry, setSelectedCountry] = useState<Country>(
     WORLD_COUNTRIES.find((c) => c.code === 'NG') || WORLD_COUNTRIES[0]
   );
@@ -106,6 +106,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     'idle' | 'initializing' | 'awaiting_gateway' | 'verifying'
   >('idle');
 
+  const [paystackSession, setPaystackSession] = useState<{
+    accessCode: string;
+    reference: string;
+    amount: number;
+    currency: SupportedCurrency;
+  } | null>(null);
+
   const [orderRef, setOrderRef] = useState('');
   const [paymentReference, setPaymentReference] = useState('');
   const [confirmedTotalNgn, setConfirmedTotalNgn] = useState<number>(0);
@@ -122,6 +129,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setStep('form');
+    setPaystackSession(null);
     setIdempotencyKey(generateIdempotencyKey());
     setErrorMsg('');
     setStatusNotice('');
@@ -236,6 +244,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (!verifyData.verified || !verifyData.orderRef) {
         // Payment failed, abandoned, or cancelled: NO order was created
         setIdempotencyKey(generateIdempotencyKey());
+        setPaystackSession(null);
+        setStep('form');
         if (verifyData.paymentStatus === 'cancelled') {
           setStatusNotice(
             verifyData.message ||
@@ -260,9 +270,33 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setStep('success');
     } catch (err: any) {
       setIdempotencyKey(generateIdempotencyKey());
+      setPaystackSession(null);
+      setStep('form');
       setErrorMsg(err.message || 'Payment verification could not be completed.');
       setPaymentPhase('idle');
     }
+  };
+
+  const launchPaystackGateway = (accessCode: string, reference: string) => {
+    setPaymentPhase('awaiting_gateway');
+    const popup = new PaystackPop();
+    popup.resumeTransaction(accessCode, {
+      onSuccess: (transaction) => {
+        verifyPaymentOnBackend(transaction?.reference || reference, false);
+      },
+      onCancel: () => {
+        verifyPaymentOnBackend(reference, true);
+      },
+      onError: (err) => {
+        setIdempotencyKey(generateIdempotencyKey());
+        setPaystackSession(null);
+        setStep('form');
+        setErrorMsg(
+          err?.message || 'Unable to open Paystack payment window. Please try again.'
+        );
+        setPaymentPhase('idle');
+      },
+    });
   };
 
   const handlePayNow = async (e: React.FormEvent) => {
@@ -270,7 +304,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (isBusy) return;
 
     if (!txPriceConfigured || txUnitPrice <= 0) {
-      setErrorMsg(`Selling price in ${txCurrency} has not been configured in the Admin Dashboard yet.`);
+      setErrorMsg('Product payment configuration has not been completed in the Admin Dashboard yet.');
       return;
     }
 
@@ -316,7 +350,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           optionId: activeVariant?.optionId || 'opt-0',
           variantName: activeVariant?.variantKey || 'Standard Edition',
           quantity,
-          currency: txCurrency,
           shippingOptionId: selectedShipping?.shippingOptionId || 'ship-0',
           idempotencyKey,
         }),
@@ -343,25 +376,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         throw new Error('Payment session did not return a valid access code.');
       }
 
-      setPaymentPhase('awaiting_gateway');
       const reference = initData.reference as string;
-      const popup = new PaystackPop();
+      const authoritativeAmount =
+        typeof initData.amount === 'number' && initData.amount > 0 ? initData.amount : txTotal;
+      const authoritativeCurrency = (initData.currency || txCurrency) as SupportedCurrency;
 
-      popup.resumeTransaction(initData.accessCode, {
-        onSuccess: (transaction) => {
-          verifyPaymentOnBackend(transaction?.reference || reference, false);
-        },
-        onCancel: () => {
-          verifyPaymentOnBackend(reference, true);
-        },
-        onError: (err) => {
-          setIdempotencyKey(generateIdempotencyKey());
-          setErrorMsg(
-            err?.message || 'Unable to open Paystack payment window. Please try again.'
-          );
-          setPaymentPhase('idle');
-        },
+      setPaystackSession({
+        accessCode: initData.accessCode,
+        reference,
+        amount: authoritativeAmount,
+        currency: authoritativeCurrency,
       });
+      setStep('paystack');
+      launchPaystackGateway(initData.accessCode, reference);
     } catch (err: any) {
       console.error('Paystack initialization error:', err);
       setErrorMsg(err.message || 'Unable to start Paystack payment. Please try again.');
@@ -372,6 +399,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const handleClose = () => {
     if (isBusy) return;
     setStep('form');
+    setPaystackSession(null);
     setErrorMsg('');
     setStatusNotice('');
     onClose();
@@ -391,10 +419,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <div className="min-w-0">
                 <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-0.5 truncate">
                   Auggie Tech Secure Checkout{' '}
-                  {paystackConfig.configured && paystackConfig.testMode ? '· Test Mode (NGN)' : ''}
+                  {paystackConfig.configured && paystackConfig.testMode ? '· Test Mode' : ''}
                 </span>
                 <h2 className="text-lg sm:text-2xl font-black text-white">
-                  Customer Shipping & Payment
+                  Customer Shipping & Details
                 </h2>
               </div>
               <button
@@ -663,64 +691,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>
-                    Product selling price ({txCurrency}) has not been configured in the Admin Dashboard yet.
+                    Product payment price has not been configured in the Admin Dashboard yet.
                   </span>
                 </div>
               )}
 
-              {/* Paystack Payment Stage */}
+              {/* USD Order Total & Proceed to Paystack */}
               <div className="pt-4 border-t border-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
-                    <span>
-                      Order Summary ({currency}):{' '}
-                      <strong className="text-slate-200 font-mono">
-                        {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price Pending'}
-                      </strong>
+                  <div className="flex items-center gap-2 mb-0.5">
+                    <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
+                      Order Total ({currency}){shippingCostUsd > 0 ? ' incl. shipping' : ''}
                     </span>
-                    {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
-                      <span className="text-slate-500 line-through font-mono">
-                        {formatUsd(originalSubtotalUsd)}
-                      </span>
-                    )}
                     {discountPercent > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider">
                         {discountPercent}% OFF
                       </span>
                     )}
                   </div>
-                  <div className="text-lg sm:text-xl font-black text-white font-mono tracking-tight">
-                    {txPriceConfigured
-                      ? `Total to Pay: ${txCurrency === 'NGN' ? `${formatNgn(txTotal)} NGN` : formatUsd(txTotal)}`
-                      : 'Price Pending'}
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums">
+                      {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price Pending'}
+                    </span>
+                    {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
+                      <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
+                        {formatUsd(originalSubtotalUsd)}
+                      </span>
+                    )}
                   </div>
                   <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 mt-1">
                     <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                    Paystack Checkout ({txCurrency}){paystackConfig.testMode ? ' · Test Mode' : ''} · Order created after verification
+                    Secured by Paystack{paystackConfig.testMode ? ' (Test Mode)' : ''} · Order created after verification
                   </span>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={isBusy || !txPriceConfigured}
+                  disabled={isBusy || !txPriceConfigured || !displayPriceConfigured}
                   className="w-full sm:w-auto px-6 sm:px-9 py-3.5 sm:py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm rounded-xl shadow-xl shadow-cyan-600/40 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
                   {paymentPhase === 'initializing' ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>STARTING PAYMENT...</span>
+                      <span>STARTING PAYSTACK...</span>
                     </>
-                  ) : paymentPhase === 'awaiting_gateway' ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>COMPLETE IN PAYSTACK...</span>
-                    </>
-                  ) : paymentPhase === 'verifying' ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>VERIFYING PAYMENT...</span>
-                    </>
-                  ) : !txPriceConfigured ? (
+                  ) : !displayPriceConfigured || !txPriceConfigured ? (
                     <>
                       <Lock className="w-4 h-4" />
                       <span>PRICE PENDING</span>
@@ -728,14 +743,73 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ) : (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>
-                        PAY NOW · {txCurrency === 'NGN' ? `${formatNgn(txTotal)} NGN` : formatUsd(txTotal)}
-                      </span>
+                      <span>BUY NOW · {formatUsd(displayTotalUsd)}</span>
                     </>
                   )}
                 </button>
               </div>
             </form>
+          </div>
+        ) : step === 'paystack' && paystackSession ? (
+          <div className="py-4 sm:py-6 text-center space-y-5">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-cyan-500/10 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+              {paymentPhase === 'verifying' ? (
+                <Loader2 className="w-7 h-7 animate-spin" />
+              ) : (
+                <Lock className="w-7 h-7" />
+              )}
+            </div>
+
+            <div>
+              <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-1">
+                Paystack Secure Payment{paystackConfig.testMode ? ' · Test Mode' : ''}
+              </span>
+              <h2 className="text-xl sm:text-2xl font-black text-white">
+                Complete Your Payment
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-md mx-auto">
+                {paymentPhase === 'verifying'
+                  ? 'Verifying your Paystack transaction with the server...'
+                  : 'Complete your payment in the Paystack payment window to confirm your order.'}
+              </p>
+            </div>
+
+            <div className="bg-slate-900 border border-cyan-500/35 rounded-2xl p-5 max-w-md mx-auto space-y-2">
+              <div className="text-xl sm:text-2xl font-black text-white font-mono">
+                Total Payment:{' '}
+                {paystackSession.currency === 'NGN'
+                  ? `${formatNgn(paystackSession.amount)} NGN`
+                  : formatUsd(paystackSession.amount)}
+              </div>
+              <div className="text-xs text-slate-400 font-mono">
+                Ref: <span className="text-slate-200">{paystackSession.reference}</span>
+              </div>
+              <div className="text-xs text-slate-400">
+                Customer: <span className="text-slate-200">{formData.email}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                disabled={paymentPhase === 'verifying'}
+                onClick={() =>
+                  launchPaystackGateway(paystackSession.accessCode, paystackSession.reference)
+                }
+                className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Lock className="w-4 h-4" />
+                <span>Open Paystack Payment</span>
+              </button>
+              <button
+                type="button"
+                disabled={paymentPhase === 'verifying'}
+                onClick={() => verifyPaymentOnBackend(paystackSession.reference, true)}
+                className="px-5 py-3 bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white font-bold text-xs rounded-xl disabled:opacity-50"
+              >
+                Back to Details
+              </button>
+            </div>
           </div>
         ) : (
           <div className="text-center py-6">
