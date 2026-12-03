@@ -29,7 +29,45 @@ export default function App() {
   const [paymentBanner, setPaymentBanner] = useState<{
     type: 'success' | 'error';
     text: string;
+    retryRef?: string;
+    retrying?: boolean;
   } | null>(null);
+
+  const verifyRedirectPaymentRef = async (ref: string) => {
+    const cleanRef = ref.trim();
+    if (!cleanRef) return;
+    setPaymentBanner({
+      type: 'success',
+      text: `Verifying your Paystack payment (${cleanRef})...`,
+      retryRef: cleanRef,
+      retrying: true,
+    });
+    const { ok, data, error } = await safeFetchJson<any>('/api/payments/paystack/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: cleanRef }),
+    });
+    if (ok && data?.verified && data?.orderRef) {
+      setTrackOrderPrefill(data.orderRef);
+      setCurrentPage('track');
+      setPaymentBanner({
+        type: 'success',
+        text: `Payment verified (${data.orderRef}). Enter your checkout email below to view full order & tracking details.`,
+      });
+    } else if (ok && data && !data.verified) {
+      setPaymentBanner({
+        type: 'error',
+        text: data.message || 'Payment was not completed. No order was created.',
+      });
+    } else {
+      setPaymentBanner({
+        type: 'error',
+        text: `${error || data?.error || 'Unable to verify payment right now.'} (Ref: ${cleanRef})`,
+        retryRef: cleanRef,
+        retrying: false,
+      });
+    }
+  };
 
   // Sync browser back/forward history if visiting private /admin route
   useEffect(() => {
@@ -54,29 +92,7 @@ export default function App() {
     if (paystackRef && !isPrivateAdminRoute) {
       const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
       window.history.replaceState({}, '', cleanUrl);
-
-      safeFetchJson<any>('/api/payments/paystack/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reference: paystackRef.trim() }),
-      }).then(({ ok, data, error }) => {
-        if (ok && data?.verified && data?.orderRef) {
-          setTrackOrderPrefill(data.orderRef);
-          setCurrentPage('track');
-          setPaymentBanner({
-            type: 'success',
-            text: `Payment verified (${data.orderRef}). Enter your checkout email below to view full order & tracking details.`,
-          });
-        } else {
-          setPaymentBanner({
-            type: 'error',
-            text:
-              data?.message ||
-              error ||
-              'Payment was not completed. No order was created.',
-          });
-        }
-      });
+      verifyRedirectPaymentRef(paystackRef);
     }
   }, [isPrivateAdminRoute]);
 
@@ -144,20 +160,32 @@ export default function App() {
       {paymentBanner && (
         <div className="fixed top-20 inset-x-4 z-40 max-w-xl mx-auto">
           <div
-            className={`px-4 py-3 rounded-2xl border shadow-2xl text-xs font-medium flex items-center justify-between gap-3 backdrop-blur-md ${
+            className={`px-4 py-3 rounded-2xl border shadow-2xl text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md ${
               paymentBanner.type === 'success'
                 ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
                 : 'bg-rose-950/90 border-rose-500/40 text-rose-200'
             }`}
           >
-            <span>{paymentBanner.text}</span>
-            <button
-              type="button"
-              onClick={() => setPaymentBanner(null)}
-              className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-[11px] font-bold shrink-0"
-            >
-              Dismiss
-            </button>
+            <span className="flex-1 min-w-[200px]">{paymentBanner.text}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {paymentBanner.retryRef && (
+                <button
+                  type="button"
+                  disabled={Boolean(paymentBanner.retrying)}
+                  onClick={() => verifyRedirectPaymentRef(paymentBanner.retryRef!)}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                >
+                  {paymentBanner.retrying ? 'Verifying...' : 'Retry Verification'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPaymentBanner(null)}
+                className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-[11px] font-bold"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}

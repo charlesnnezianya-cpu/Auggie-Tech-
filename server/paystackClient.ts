@@ -55,7 +55,11 @@ export interface PaystackVerifyResponse {
 const EPHEMERAL_META_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getCleanEnv(name: string): string {
-  return (process.env[name] || '').trim().replace(/^["']|["']$/g, '');
+  return (process.env[name] || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
 }
 
 function getMetadataSigningSecret(): string {
@@ -209,9 +213,13 @@ class PaystackClient {
     }
 
     if (!res.ok || !json?.status || !json?.data?.access_code) {
-      throw new Error(
-        json?.message || `Paystack initialization failed (HTTP ${res.status}).`
-      );
+      const rawMsg = json?.message || `Paystack initialization failed (HTTP ${res.status}).`;
+      if (res.status === 401 || /invalid key/i.test(rawMsg)) {
+        throw new Error(
+          'Paystack rejected the server PAYSTACK_SECRET_KEY. Verify PAYSTACK_PUBLIC_KEY, PAYSTACK_SECRET_KEY, and PAYSTACK_MODE belong to the same Paystack Test Mode account.'
+        );
+      }
+      throw new Error(rawMsg);
     }
 
     return json;
@@ -247,7 +255,13 @@ class PaystackClient {
     }
 
     if (!res.ok && !json?.data) {
-      throw new Error(json?.message || `Unable to verify transaction (HTTP ${res.status}).`);
+      const rawMsg = json?.message || `Unable to verify transaction (HTTP ${res.status}).`;
+      if (res.status === 401 || /invalid key/i.test(rawMsg)) {
+        throw new Error(
+          'Paystack rejected the server PAYSTACK_SECRET_KEY during verification. Verify PAYSTACK_PUBLIC_KEY and PAYSTACK_SECRET_KEY belong to the same Paystack Test Mode account.'
+        );
+      }
+      throw new Error(rawMsg);
     }
     if (!json) {
       throw new Error(`Invalid response received from Paystack verification (HTTP ${res.status}).`);

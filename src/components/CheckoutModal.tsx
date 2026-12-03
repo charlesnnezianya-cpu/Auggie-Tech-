@@ -237,12 +237,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       });
 
       if (!verifyResult.ok || !verifyResult.data) {
-        throw new Error(verifyResult.error || 'Unable to verify payment status.');
+        // Server or database error during verification: preserve Paystack session & reference
+        // so customer can retry verification instead of silently kicking back to checkout form.
+        setStep('paystack');
+        setErrorMsg(
+          verifyResult.error ||
+            'Unable to verify payment right now. Your payment reference has been preserved — please click Retry Verification.'
+        );
+        setPaymentPhase('idle');
+        return;
       }
       const verifyData = verifyResult.data;
 
       if (!verifyData.verified || !verifyData.orderRef) {
-        // Payment failed, abandoned, or cancelled: NO order was created
+        // Paystack explicitly reported cancelled, abandoned, or declined: NO order was created
         setIdempotencyKey(generateIdempotencyKey());
         setPaystackSession(null);
         setStep('form');
@@ -269,10 +277,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setPaymentPhase('idle');
       setStep('success');
     } catch (err: any) {
-      setIdempotencyKey(generateIdempotencyKey());
-      setPaystackSession(null);
-      setStep('form');
-      setErrorMsg(err.message || 'Payment verification could not be completed.');
+      setStep('paystack');
+      setErrorMsg(
+        err?.message ||
+          'Payment verification could not be completed. Your reference is preserved — click Retry Verification.'
+      );
       setPaymentPhase('idle');
     }
   };
@@ -789,22 +798,53 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             </div>
 
+            {errorMsg && (
+              <div className="max-w-md mx-auto p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs text-left flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                <div className="space-y-1">
+                  <p className="font-bold text-rose-200">Payment Verification Error</p>
+                  <p>{errorMsg}</p>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              {errorMsg ? (
+                <button
+                  type="button"
+                  disabled={paymentPhase === 'verifying'}
+                  onClick={() => verifyPaymentOnBackend(paystackSession.reference, false)}
+                  className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{paymentPhase === 'verifying' ? 'Verifying...' : 'Retry Verification'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={paymentPhase === 'verifying'}
+                  onClick={() =>
+                    launchPaystackGateway(paystackSession.accessCode, paystackSession.reference)
+                  }
+                  className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>Open Paystack Payment</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={paymentPhase === 'verifying'}
-                onClick={() =>
-                  launchPaystackGateway(paystackSession.accessCode, paystackSession.reference)
-                }
-                className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
-              >
-                <Lock className="w-4 h-4" />
-                <span>Open Paystack Payment</span>
-              </button>
-              <button
-                type="button"
-                disabled={paymentPhase === 'verifying'}
-                onClick={() => verifyPaymentOnBackend(paystackSession.reference, true)}
+                onClick={() => {
+                  if (errorMsg) {
+                    setIdempotencyKey(generateIdempotencyKey());
+                    setPaystackSession(null);
+                    setErrorMsg('');
+                    setStep('form');
+                  } else {
+                    verifyPaymentOnBackend(paystackSession.reference, true);
+                  }
+                }}
                 className="px-5 py-3 bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white font-bold text-xs rounded-xl disabled:opacity-50"
               >
                 Back to Details

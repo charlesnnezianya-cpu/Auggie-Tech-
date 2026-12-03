@@ -829,17 +829,21 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <span className="text-slate-400">Supabase Database</span>
                   <span
                     className={
-                      integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
-                        ? 'text-emerald-400 font-bold'
-                        : 'text-amber-400 font-bold'
+                      integrations.supabaseAuthError
+                        ? 'text-rose-400 font-bold'
+                        : integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
+                          ? 'text-emerald-400 font-bold'
+                          : 'text-amber-400 font-bold'
                     }
                     title={integrations.supabaseError || undefined}
                   >
                     {!integrations.supabaseAdminConfigured
                       ? 'Local Fallback Active'
-                      : integrations.supabaseSchemaReady
-                        ? 'Connected & Ready'
-                        : 'Migration Pending'}
+                      : integrations.supabaseAuthError
+                        ? 'Invalid API Key'
+                        : integrations.supabaseSchemaReady
+                          ? 'Connected & Ready'
+                          : 'Migration Pending'}
                   </span>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
@@ -865,12 +869,28 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
             )}
 
             {integrations?.supabaseAdminConfigured && !integrations?.supabaseSchemaReady && (
-              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <div
+                className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                  integrations.supabaseAuthError
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                }`}
+              >
+                <AlertCircle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    integrations.supabaseAuthError ? 'text-rose-400' : 'text-amber-400'
+                  }`}
+                />
                 <div>
-                  <p className="font-bold">Supabase Schema Update Available</p>
-                  <p className="text-amber-200/80 mt-0.5">
-                    {integrations.supabaseError} Until applied in Supabase SQL Editor, new fields mirror cleanly into <code className="font-mono">store_settings</code> / JSON metadata without breaking checkout.
+                  <p className="font-bold">
+                    {integrations.supabaseAuthError
+                      ? 'Supabase API Key Authentication Error'
+                      : 'Supabase Schema Update Available'}
+                  </p>
+                  <p className={integrations.supabaseAuthError ? 'text-rose-200/85 mt-0.5' : 'text-amber-200/80 mt-0.5'}>
+                    {integrations.supabaseAuthError
+                      ? integrations.supabaseError
+                      : `${integrations.supabaseError} Until applied in Supabase SQL Editor, new fields mirror cleanly into store_settings / JSON metadata without breaking checkout.`}
                   </p>
                 </div>
               </div>

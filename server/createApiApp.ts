@@ -24,6 +24,7 @@ import {
   markAdminNotificationRead,
   isSupabaseAdminConfigured,
   checkSupabaseHealth,
+  verifySupabaseConnectionOrThrow,
   SupportedCurrency,
   SupplierPaymentStatus,
   OrderRecord,
@@ -1157,15 +1158,25 @@ async function executeFinalizeVerifiedPaystackOrder(
 export function createApiApp(): Express {
   const app = express();
 
+  // Preserve pre-parsed bodies in serverless runtimes (e.g., Vercel) before express.raw/json middleware runs
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.body !== undefined && req.readableEnded) {
+      (req as any)._body = true;
+    }
+    next();
+  });
+
   // Paystack Webhook route captures raw Buffer before express.json() for HMAC-SHA512 verification
   app.post(
     '/api/webhooks/paystack',
     express.raw({ type: 'application/json' }),
     async (req: Request, res: Response) => {
       try {
-        const rawBody = Buffer.isBuffer(req.body)
-          ? req.body
-          : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
+        const rawBody = Buffer.isBuffer((req as any).rawBody)
+          ? ((req as any).rawBody as Buffer)
+          : Buffer.isBuffer(req.body)
+            ? req.body
+            : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
 
         const signature = req.headers['x-paystack-signature'] as string | undefined;
         if (!paystackClient.verifyWebhookSignature(rawBody, signature)) {
@@ -1358,12 +1369,6 @@ export function createApiApp(): Express {
     }
   );
 
-  app.use((req: Request, _res: Response, next: NextFunction) => {
-    if (req.body !== undefined && req.readableEnded) {
-      (req as any)._body = true;
-    }
-    next();
-  });
   app.use(express.json());
 
   // ------------------------------------------------------------------
@@ -1530,6 +1535,9 @@ export function createApiApp(): Express {
         });
       }
 
+      // Fail fast BEFORE initializing a Paystack charge if configured Supabase credentials are invalid
+      await verifySupabaseConnectionOrThrow();
+
       const body = req.body || {};
       const idempotencyKey = body.idempotencyKey
         ? String(body.idempotencyKey).trim()
@@ -1571,10 +1579,15 @@ export function createApiApp(): Express {
         .trim()
         .toLowerCase();
       const safeProto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https';
-      const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').trim();
+      const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+        .split(',')[0]
+        .trim();
+      const appUrlFallback = (process.env.APP_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
       const callbackUrl = /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost)
         ? `${safeProto}://${rawHost}/?paystack_ref=${encodeURIComponent(reference)}`
-        : undefined;
+        : appUrlFallback
+          ? `${appUrlFallback}/?paystack_ref=${encodeURIComponent(reference)}`
+          : undefined;
 
       const snapshotPayload = {
         reference,
@@ -1705,8 +1718,12 @@ export function createApiApp(): Express {
         channel: result.channel || null,
       });
     } catch (err: any) {
-      console.error('[Paystack Verify Error]:', err);
-      return res.status(500).json({ error: err.message || 'Failed to verify payment.' });
+      console.error('[Paystack Verify Error]:', err?.message || err);
+      return res.status(500).json({
+        verified: false,
+        retryable: true,
+        error: err?.message || 'Failed to verify payment.',
+      });
     }
   });
 
@@ -2083,6 +2100,7 @@ export function createApiApp(): Express {
           cjPayType: Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3,
           supabaseAdminConfigured: supabaseHealth.configured,
           supabaseSchemaReady: supabaseHealth.schemaReady,
+          supabaseAuthError: supabaseHealth.authError,
           supabaseMissingTables: supabaseHealth.missingTables,
           supabasePendingColumns: supabaseHealth.pendingColumns,
           supabaseError: supabaseHealth.error,
@@ -2131,6 +2149,22 @@ export function createApiApp(): Express {
       return res.json({ paymentTransactions });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Failed loading payment history.' });
+    }
+  });
+
+  app.post('/api/admin/payments/reconcile', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const reference = String(req.body?.reference || '').trim();
+      if (!reference) {
+        return res.status(400).json({ error: 'Paystack payment reference is required.' });
+      }
+      if (!paystackClient.isConfigured()) {
+        return res.status(503).json({ error: 'Paystack credentials are not configured.' });
+      }
+      const result = await finalizeVerifiedPaystackOrder(reference);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed reconciling Paystack payment.' });
     }
   });
 

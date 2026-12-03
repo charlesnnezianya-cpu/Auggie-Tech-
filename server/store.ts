@@ -210,17 +210,72 @@ interface PersistedState {
 const LOCAL_STATE_PATH = path.join(os.tmpdir(), 'auggie_tech_store_state.json');
 
 let supabaseAdminClient: SupabaseClient | null = null;
+let supabaseAdminCacheKey = '';
+
+function cleanEnvValue(name: string): string {
+  return (process.env[name] || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
+
+function getSupabaseUrlFromEnv(): string {
+  return (
+    cleanEnvValue('VITE_SUPABASE_URL') ||
+    cleanEnvValue('SUPABASE_URL') ||
+    cleanEnvValue('NEXT_PUBLIC_SUPABASE_URL')
+  );
+}
+
+function getSupabaseServiceKeyFromEnv(): string {
+  return cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') || cleanEnvValue('SUPABASE_SERVICE_KEY');
+}
+
+function isPublishableOrAnonSupabaseKey(key: string): boolean {
+  if (!key) return false;
+  if (key.startsWith('sb_publishable_')) return true;
+  if (key.split('.').length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString('utf8'));
+      return payload?.role === 'anon';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isSupabaseAuthErrorMessage(msg?: string | null): boolean {
+  if (!msg) return false;
+  return /invalid api key|invalid jwt|jwt expired|no api key found|apikey/i.test(msg);
+}
+
+export function formatSupabaseErrorMessage(rawMessage: string, context?: string): string {
+  if (isSupabaseAuthErrorMessage(rawMessage)) {
+    const anonHint = isPublishableOrAnonSupabaseKey(getSupabaseServiceKeyFromEnv())
+      ? ' A public/anon key appears to be set instead of the Supabase secret/service_role key.'
+      : '';
+    return `Database authentication failed: Supabase rejected SUPABASE_SERVICE_ROLE_KEY ("Invalid API key").${anonHint} Verify that VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in your server environment variables belong to the same Supabase project with no extra quotes.`;
+  }
+  if (/row-level security/i.test(rawMessage)) {
+    return 'Database permission error: SUPABASE_SERVICE_ROLE_KEY must be the Supabase service_role/secret key (not the public anon key).';
+  }
+  return context ? `${context}: ${rawMessage}` : rawMessage;
+}
 
 export function getSupabaseAdmin(): SupabaseClient | null {
-  const url = process.env.VITE_SUPABASE_URL?.trim();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const url = getSupabaseUrlFromEnv();
+  const serviceKey = getSupabaseServiceKeyFromEnv();
   if (!url || !serviceKey || url.includes('placeholder.supabase.co')) {
     return null;
   }
-  if (!supabaseAdminClient) {
+  const cacheKey = `${url}::${serviceKey.length}::${serviceKey.slice(0, 12)}`;
+  if (!supabaseAdminClient || supabaseAdminCacheKey !== cacheKey) {
     supabaseAdminClient = createClient(url, serviceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
+    supabaseAdminCacheKey = cacheKey;
   }
   return supabaseAdminClient;
 }
@@ -229,9 +284,28 @@ export function isSupabaseAdminConfigured(): boolean {
   return Boolean(getSupabaseAdmin());
 }
 
+export async function verifySupabaseConnectionOrThrow(): Promise<void> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  const serviceKey = getSupabaseServiceKeyFromEnv();
+  if (isPublishableOrAnonSupabaseKey(serviceKey)) {
+    const msg =
+      'Database authentication failed: SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key instead of your Supabase secret/service_role key.';
+    console.error('[Supabase Config Error]:', msg);
+    throw new Error(msg);
+  }
+  const { error } = await sb.from('store_settings').select('key').limit(1);
+  if (error && isSupabaseAuthErrorMessage(error.message)) {
+    const friendly = formatSupabaseErrorMessage(error.message);
+    console.error('[Supabase Auth Error]:', friendly);
+    throw new Error(friendly);
+  }
+}
+
 export async function checkSupabaseHealth(): Promise<{
   configured: boolean;
   schemaReady: boolean;
+  authError: boolean;
   missingTables: string[];
   pendingColumns: string[];
   error: string | null;
@@ -241,9 +315,23 @@ export async function checkSupabaseHealth(): Promise<{
     return {
       configured: false,
       schemaReady: false,
+      authError: false,
       missingTables: [],
       pendingColumns: [],
       error: 'VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.',
+    };
+  }
+
+  const serviceKey = getSupabaseServiceKeyFromEnv();
+  if (isPublishableOrAnonSupabaseKey(serviceKey)) {
+    return {
+      configured: true,
+      schemaReady: false,
+      authError: true,
+      missingTables: [],
+      pendingColumns: [],
+      error:
+        'SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key. Replace it with your Supabase secret/service_role key.',
     };
   }
 
@@ -262,12 +350,33 @@ export async function checkSupabaseHealth(): Promise<{
     try {
       const { error } = await sb.from(table).select('*').limit(1);
       if (error) {
+        if (isSupabaseAuthErrorMessage(error.message)) {
+          return {
+            configured: true,
+            schemaReady: false,
+            authError: true,
+            missingTables: [],
+            pendingColumns: [],
+            error: formatSupabaseErrorMessage(error.message),
+          };
+        }
         missingTables.push(table);
         lastError = error.message;
       }
     } catch (err: any) {
+      const msg = err?.message || `Failed querying ${table}`;
+      if (isSupabaseAuthErrorMessage(msg)) {
+        return {
+          configured: true,
+          schemaReady: false,
+          authError: true,
+          missingTables: [],
+          pendingColumns: [],
+          error: formatSupabaseErrorMessage(msg),
+        };
+      }
       missingTables.push(table);
-      lastError = err?.message || `Failed querying ${table}`;
+      lastError = msg;
     }
   }
 
@@ -310,6 +419,7 @@ export async function checkSupabaseHealth(): Promise<{
   return {
     configured: true,
     schemaReady: missingTables.length === 0 && pendingColumns.length === 0,
+    authError: false,
     missingTables,
     pendingColumns,
     error: issues.length > 0 ? issues.join(' ') : lastError,
@@ -766,14 +876,18 @@ export async function savePendingPaymentSession(session: PendingPaymentSession):
 
   const sb = getSupabaseAdmin();
   if (sb) {
-    try {
-      await sb.from('store_settings').upsert({
-        key: `paystack_session_${session.reference}`,
-        value: session,
-        updated_at: session.updatedAt,
-      });
-    } catch {
-      // Optional mirror
+    const { error } = await sb.from('store_settings').upsert({
+      key: `paystack_session_${session.reference}`,
+      value: session,
+      updated_at: session.updatedAt,
+    });
+    if (error) {
+      if (isSupabaseAuthErrorMessage(error.message)) {
+        const friendly = formatSupabaseErrorMessage(error.message);
+        console.error('[Store] Supabase pending session upsert auth error:', friendly);
+        throw new Error(friendly);
+      }
+      console.warn('[Store] Supabase pending session upsert notice:', error.message);
     }
   }
 }
@@ -828,28 +942,28 @@ export async function recordPaymentTransaction(
   if (!sb) return false;
 
   let synced = false;
-  try {
-    const { error } = await sb
-      .from('payment_transactions')
-      .upsert(record, { onConflict: 'payment_reference' });
-    if (!error) {
-      synced = true;
-    }
-  } catch {
-    // Table mirror below handles pre-migration environments
+  const { error } = await sb
+    .from('payment_transactions')
+    .upsert(record, { onConflict: 'payment_reference' });
+  if (!error) {
+    synced = true;
+  } else if (isSupabaseAuthErrorMessage(error.message)) {
+    const friendly = formatSupabaseErrorMessage(error.message);
+    console.error('[Store] Supabase payment_transactions auth error:', friendly);
+    throw new Error(friendly);
   }
 
-  try {
-    const { error: mirrorErr } = await sb.from('store_settings').upsert({
-      key: `paystack_payment_${record.payment_reference}`,
-      value: record,
-      updated_at: record.updated_at,
-    });
-    if (!mirrorErr) {
-      synced = true;
-    }
-  } catch {
-    // Ignore
+  const { error: mirrorErr } = await sb.from('store_settings').upsert({
+    key: `paystack_payment_${record.payment_reference}`,
+    value: record,
+    updated_at: record.updated_at,
+  });
+  if (!mirrorErr) {
+    synced = true;
+  } else if (isSupabaseAuthErrorMessage(mirrorErr.message)) {
+    const friendly = formatSupabaseErrorMessage(mirrorErr.message);
+    console.error('[Store] Supabase store_settings payment mirror auth error:', friendly);
+    throw new Error(friendly);
   }
 
   return synced;
@@ -943,22 +1057,6 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
     prepared_cj_payload: attachOrderMetaToCjPayload(record),
   };
 
-  if (enrichedRecord.payment_reference) {
-    const existingByPayRef = state.orders.find(
-      (o) => o.payment_reference === enrichedRecord.payment_reference
-    );
-    if (existingByPayRef) {
-      return { order: hydrateOrderRecord(existingByPayRef), deduplicated: true, supabaseSynced: false };
-    }
-  }
-
-  if (enrichedRecord.idempotency_key) {
-    const existingLocal = state.orders.find((o) => o.idempotency_key === enrichedRecord.idempotency_key);
-    if (existingLocal) {
-      return { order: hydrateOrderRecord(existingLocal), deduplicated: true, supabaseSynced: false };
-    }
-  }
-
   let supabaseSynced = false;
   let storedFromSb: OrderRecord | null = null;
   const sb = getSupabaseAdmin();
@@ -970,6 +1068,9 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
           .select('*')
           .eq('payment_reference', enrichedRecord.payment_reference)
           .maybeSingle();
+        if (payLookupErr && isSupabaseAuthErrorMessage(payLookupErr.message)) {
+          throw new Error(formatSupabaseErrorMessage(payLookupErr.message));
+        }
         if (!payLookupErr && existingPaySb) {
           return {
             order: hydrateOrderRecord(existingPaySb as OrderRecord),
@@ -985,6 +1086,9 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
           .select('*')
           .eq('idempotency_key', enrichedRecord.idempotency_key)
           .maybeSingle();
+        if (lookupErr && isSupabaseAuthErrorMessage(lookupErr.message)) {
+          throw new Error(formatSupabaseErrorMessage(lookupErr.message));
+        }
         if (!lookupErr && existingSb) {
           return {
             order: hydrateOrderRecord(existingSb as OrderRecord),
@@ -1002,6 +1106,11 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
           if (data) storedFromSb = hydrateOrderRecord(data as OrderRecord);
           break;
         }
+        if (isSupabaseAuthErrorMessage(error.message) || /row-level security/i.test(error.message)) {
+          const friendly = formatSupabaseErrorMessage(error.message, 'Failed saving order to Supabase');
+          console.error('[Store] Supabase orders insert auth error:', friendly);
+          throw new Error(friendly);
+        }
         const missingCol = extractMissingColumnName(error.message);
         if (missingCol && Object.prototype.hasOwnProperty.call(payloadToInsert, missingCol)) {
           delete payloadToInsert[missingCol];
@@ -1018,7 +1127,7 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
           );
           break;
         }
-        throw new Error(error.message);
+        throw new Error(formatSupabaseErrorMessage(error.message, 'Failed saving order to Supabase'));
       }
     } catch (err: any) {
       const msg = String(err?.message || err || '');
@@ -1028,10 +1137,31 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
         throw err;
       }
     }
+  } else {
+    if (enrichedRecord.payment_reference) {
+      const existingByPayRef = state.orders.find(
+        (o) => o.payment_reference === enrichedRecord.payment_reference
+      );
+      if (existingByPayRef) {
+        return { order: hydrateOrderRecord(existingByPayRef), deduplicated: true, supabaseSynced: false };
+      }
+    }
+
+    if (enrichedRecord.idempotency_key) {
+      const existingLocal = state.orders.find((o) => o.idempotency_key === enrichedRecord.idempotency_key);
+      if (existingLocal) {
+        return { order: hydrateOrderRecord(existingLocal), deduplicated: true, supabaseSynced: false };
+      }
+    }
   }
 
   const finalOrder = storedFromSb ? hydrateOrderRecord({ ...enrichedRecord, ...storedFromSb }) : hydrateOrderRecord(enrichedRecord);
-  state.orders.unshift(finalOrder);
+  const existingIdx = state.orders.findIndex((o) => o.order_ref === finalOrder.order_ref);
+  if (existingIdx >= 0) {
+    state.orders[existingIdx] = finalOrder;
+  } else {
+    state.orders.unshift(finalOrder);
+  }
   saveLocalState(state);
   return { order: finalOrder, deduplicated: false, supabaseSynced };
 }
