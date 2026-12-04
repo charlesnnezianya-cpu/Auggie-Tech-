@@ -18,6 +18,15 @@ export function isTestingSenderAddress(fromAddress: string): boolean {
   return /@resend\.dev\b/i.test(fromAddress);
 }
 
+function extractSenderEmail(fromAddress: string): string {
+  const angleMatch = fromAddress.match(/<([^<>]+)>/);
+  return (angleMatch ? angleMatch[1] : fromAddress).trim();
+}
+
+function isValidEmailAddress(email: string): boolean {
+  return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email.trim());
+}
+
 export function getEmailProviderStatus(): {
   configured: boolean;
   provider: 'resend' | 'smtp' | 'none';
@@ -26,19 +35,24 @@ export function getEmailProviderStatus(): {
   domainWarning: string | null;
 } {
   const fromAddress = (process.env.EMAIL_FROM || '').trim().replace(/^["']|["']$/g, '');
+  const senderEmail = extractSenderEmail(fromAddress);
+  const validSender = Boolean(senderEmail && isValidEmailAddress(senderEmail));
   const freeEmailDomain = /@(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|icloud\.com)\b/i.test(
-    fromAddress
+    senderEmail
   );
-  const testingMode = Boolean(fromAddress && isTestingSenderAddress(fromAddress));
+  const vercelAppDomain = /\.vercel\.app$/i.test(senderEmail);
+  const testingMode = Boolean(senderEmail && isTestingSenderAddress(senderEmail));
 
   if (process.env.RESEND_API_KEY?.trim()) {
-    if (!fromAddress) {
+    if (!fromAddress || !validSender) {
       return {
         configured: false,
         provider: 'resend',
-        fromAddress: '',
+        fromAddress,
         testingMode: false,
-        domainWarning: 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.',
+        domainWarning: !fromAddress
+          ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
+          : 'EMAIL_FROM is malformed. Use "onboarding@resend.dev" for testing or "Auggie Tech <orders@yourdomain.com>" once verified.',
       };
     }
     return {
@@ -47,20 +61,24 @@ export function getEmailProviderStatus(): {
       fromAddress,
       testingMode,
       domainWarning: testingMode
-        ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused; test emails are restricted to your verified Resend account email.'
-        : freeEmailDomain
-          ? 'EMAIL_FROM uses a free webmail domain. Resend requires a verified custom domain (or onboarding@resend.dev for test delivery to your account email).'
-          : null,
+        ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused; test & admin alerts deliver only to your verified Resend account email.'
+        : vercelAppDomain
+          ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified as a Resend sending domain. Use onboarding@resend.dev for testing or a custom domain you own.'
+          : freeEmailDomain
+            ? 'EMAIL_FROM uses a free webmail domain. Resend requires a verified custom domain (or onboarding@resend.dev for test delivery to your account email).'
+            : null,
     };
   }
   if (process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
-    if (!fromAddress) {
+    if (!fromAddress || !validSender) {
       return {
         configured: false,
         provider: 'smtp',
-        fromAddress: '',
+        fromAddress,
         testingMode: false,
-        domainWarning: 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.',
+        domainWarning: !fromAddress
+          ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
+          : 'EMAIL_FROM is malformed. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
       };
     }
     const isResendSmtp = /resend\.com/i.test(process.env.SMTP_HOST);
@@ -72,9 +90,11 @@ export function getEmailProviderStatus(): {
       domainWarning:
         isResendSmtp && testingMode
           ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused.'
-          : isResendSmtp && freeEmailDomain
-            ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
-            : null,
+          : isResendSmtp && vercelAppDomain
+            ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified in Resend. Use onboarding@resend.dev or a verified custom domain.'
+            : isResendSmtp && freeEmailDomain
+              ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
+              : null,
     };
   }
   return { configured: false, provider: 'none', fromAddress, testingMode: false, domainWarning: null };
@@ -123,58 +143,78 @@ async function sendEmailRaw(params: {
       ok: false,
       provider: 'none',
       skippedNotConfigured: true,
-      error: 'Email service credentials (RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS) are not configured.',
+      error:
+        status.domainWarning ||
+        'Email service credentials (RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS) and EMAIL_FROM are not configured.',
     };
   }
 
   if (status.provider === 'resend') {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`,
-      },
-      body: JSON.stringify({
-        from: status.fromAddress,
-        to: [params.to],
-        subject: params.subject,
-        html: params.html,
-        text: params.text,
-      }),
-    });
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`,
+        },
+        body: JSON.stringify({
+          from: status.fromAddress,
+          to: [params.to],
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
 
-    if (!res.ok) {
-      const errBody = await res.text();
-      return { ok: false, provider: 'resend', error: `Resend HTTP ${res.status}: ${errBody}` };
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        return { ok: false, provider: 'resend', error: `Resend HTTP ${res.status}: ${errBody}` };
+      }
+      return { ok: true, provider: 'resend' };
+    } catch (err: any) {
+      return {
+        ok: false,
+        provider: 'resend',
+        error: err?.message || 'Network error communicating with Resend API.',
+      };
     }
-    return { ok: true, provider: 'resend' };
   }
 
   // SMTP transport via Nodemailer
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST!.trim(),
-    port,
-    secure: port === 465,
-    auth: {
-      user: process.env.SMTP_USER!.trim(),
-      pass: process.env.SMTP_PASS!.trim(),
-    },
-  });
+  try {
+    const port = Number(process.env.SMTP_PORT) || 587;
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST!.trim(),
+      port,
+      secure: port === 465,
+      auth: {
+        user: process.env.SMTP_USER!.trim(),
+        pass: process.env.SMTP_PASS!.trim(),
+      },
+    });
 
-  await transporter.sendMail({
-    from: status.fromAddress,
-    to: params.to,
-    subject: params.subject,
-    html: params.html,
-    text: params.text,
-  });
+    await transporter.sendMail({
+      from: status.fromAddress,
+      to: params.to,
+      subject: params.subject,
+      html: params.html,
+      text: params.text,
+    });
 
-  return { ok: true, provider: 'smtp' };
+    return { ok: true, provider: 'smtp' };
+  } catch (err: any) {
+    return {
+      ok: false,
+      provider: 'smtp',
+      error: err?.message || 'SMTP email delivery failed.',
+    };
+  }
 }
 
 function buildAppBaseUrl(): string {
-  return (process.env.APP_URL || '').replace(/\/+$/, '');
+  const configured = (process.env.APP_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  return configured || 'https://auggietech.vercel.app';
 }
 
 export async function sendOrderLifecycleEmail(
@@ -316,9 +356,15 @@ export async function sendOrderLifecycleEmail(
   }
 
   const emailStatus = getEmailProviderStatus();
-  if (emailStatus.testingMode) {
+  if (
+    !emailStatus.configured ||
+    emailStatus.testingMode ||
+    isTestingSenderAddress(emailStatus.fromAddress) ||
+    Boolean(emailStatus.domainWarning)
+  ) {
     const skipMsg =
-      'Customer lifecycle email skipped while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev).';
+      emailStatus.domainWarning ||
+      'Customer lifecycle email paused while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev) or an unverified domain.';
     const now = new Date().toISOString();
     await recordNotificationLog({
       order_ref: order.order_ref,

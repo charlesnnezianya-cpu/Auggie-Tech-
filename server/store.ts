@@ -430,27 +430,84 @@ export async function checkSupabaseHealth(): Promise<{
   }
 
   if (!missingTables.includes('orders')) {
-    const newOrderCols = [
+    const extendedOrderCols = [
+      'variant_id',
+      'variant_sku',
+      'variant_name',
+      'currency',
       'usd_display_price',
       'original_usd_price',
       'ngn_payment_amount',
+      'shipping_method',
+      'shipping_cost',
+      'payment_status',
+      'payment_provider',
+      'payment_reference',
+      'payment_mode',
+      'paid_at',
+      'country_code',
       'cj_product_id',
+      'supplier_cost_usd',
       'supplier_shipping_cost_usd',
+      'cj_order_id',
+      'cj_order_status',
       'cj_payment_status',
       'cj_payment_error',
       'cj_paid_at',
+      'cj_dispatched_at',
+      'cj_dispatch_error',
+      'tracking_number',
+      'tracking_url',
+      'logistic_name',
+      'idempotency_key',
+      'prepared_cj_payload',
+      'notified_order_confirmed_at',
       'notified_processing_at',
+      'notified_shipped_at',
+      'notified_delivered_at',
       'notified_problem_at',
+      'updated_at',
     ];
-    for (const col of newOrderCols) {
-      try {
-        const { error } = await sb.from('orders').select(col).limit(1);
-        if (error) {
-          pendingColumns.push(`orders.${col}`);
+    try {
+      const { error: probeErr } = await sb.from('orders').select(extendedOrderCols.join(',')).limit(1);
+      if (probeErr) {
+        for (const col of extendedOrderCols) {
+          try {
+            const { error } = await sb.from('orders').select(col).limit(1);
+            if (error) {
+              pendingColumns.push(`orders.${col}`);
+            }
+          } catch {
+            pendingColumns.push(`orders.${col}`);
+          }
         }
-      } catch {
-        pendingColumns.push(`orders.${col}`);
       }
+    } catch {
+      pendingColumns.push('orders.*');
+    }
+  }
+
+  if (!missingTables.includes('payment_transactions')) {
+    const extendedTxCols = ['order_ref', 'payment_mode', 'channel', 'gateway_response', 'paid_at'];
+    try {
+      const { error: txProbeErr } = await sb
+        .from('payment_transactions')
+        .select(extendedTxCols.join(','))
+        .limit(1);
+      if (txProbeErr) {
+        for (const col of extendedTxCols) {
+          try {
+            const { error } = await sb.from('payment_transactions').select(col).limit(1);
+            if (error) {
+              pendingColumns.push(`payment_transactions.${col}`);
+            }
+          } catch {
+            pendingColumns.push(`payment_transactions.${col}`);
+          }
+        }
+      }
+    } catch {
+      pendingColumns.push('payment_transactions.*');
     }
   }
 
@@ -1159,6 +1216,36 @@ export async function createOrGetIdempotentOrder(record: OrderRecord): Promise<{
           const friendly = formatSupabaseErrorMessage(error.message, 'Failed saving order to Supabase');
           console.error('[Store] Supabase orders insert auth error:', friendly);
           throw new Error(friendly);
+        }
+        if ((error as any)?.code === '23505' || /duplicate key/i.test(error.message)) {
+          if (enrichedRecord.payment_reference) {
+            const { data: racedPay } = await sb
+              .from('orders')
+              .select('*')
+              .eq('payment_reference', enrichedRecord.payment_reference)
+              .maybeSingle();
+            if (racedPay) {
+              return {
+                order: hydrateOrderRecord(racedPay as OrderRecord),
+                deduplicated: true,
+                supabaseSynced: true,
+              };
+            }
+          }
+          if (enrichedRecord.idempotency_key) {
+            const { data: racedIdem } = await sb
+              .from('orders')
+              .select('*')
+              .eq('idempotency_key', enrichedRecord.idempotency_key)
+              .maybeSingle();
+            if (racedIdem) {
+              return {
+                order: hydrateOrderRecord(racedIdem as OrderRecord),
+                deduplicated: true,
+                supabaseSynced: true,
+              };
+            }
+          }
         }
         const missingCol = extractMissingColumnName(error.message);
         if (missingCol && Object.prototype.hasOwnProperty.call(payloadToInsert, missingCol)) {

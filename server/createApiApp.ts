@@ -196,10 +196,13 @@ function mapCjStatusToLocal(cjStatus: string, hasTracking: boolean): string {
   if (upper === 'CANCELLED' || upper === 'CANCELED') {
     return 'cancelled';
   }
-  if (upper === 'CREATED' || upper === 'UNPAID' || upper === 'IN_CART' || upper === 'PENDING') {
+  if (upper === 'PAID' || upper === 'UNSHIPPED' || upper === 'PROCESSING' || upper === 'IN_WAREHOUSE') {
     return 'processing';
   }
-  return hasTracking ? 'shipped' : 'processing';
+  if (upper === 'CREATED' || upper === 'UNPAID' || upper === 'IN_CART' || upper === 'PENDING') {
+    return 'confirmed';
+  }
+  return hasTracking ? 'shipped' : 'confirmed';
 }
 
 async function buildAuthoritativeOrderDraft(
@@ -566,7 +569,7 @@ async function executeDispatchOrderRecordToCj(
       cj_order_id: cjRes.cjOrderId,
       cj_order_status: 'CREATED',
       cj_payment_status: 'awaiting_supplier_payment',
-      status: 'processing',
+      status: 'confirmed',
       cj_dispatched_at: new Date().toISOString(),
       cj_dispatch_error: null,
       cj_payment_error: null,
@@ -575,15 +578,39 @@ async function executeDispatchOrderRecordToCj(
       supplier_cost_usd: supplierPriceUsd,
     });
 
+    const supplierDueUsd = calculateSupplierTotalUsd(updated || order);
     await createAdminNotification({
       notificationKey: `cj_order_created:${order.order_ref}:${cjRes.cjOrderId}`,
       eventType: 'cj_order_created',
       severity: 'info',
       orderRef: order.order_ref,
       title: `CJ Order Created (${order.order_ref})`,
-      message: `Created CJ order ${cjRes.cjOrderId} (USD $${calculateSupplierTotalUsd(updated || order).toFixed(2)} supplier total).`,
-      metadata: { orderRef: order.order_ref, cjOrderId: cjRes.cjOrderId },
+      message: `Created unpaid CJ order ${cjRes.cjOrderId} (USD $${supplierDueUsd.toFixed(2)} supplier total). Awaiting manual supplier payment in CJdropshipping.`,
+      metadata: { orderRef: order.order_ref, cjOrderId: cjRes.cjOrderId, supplierDueUsd },
     });
+
+    const cjPayType = Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3;
+    if (cjPayType !== 2) {
+      await createAdminNotification({
+        notificationKey: `awaiting_supplier_payment:${order.order_ref}:${cjRes.cjOrderId}`,
+        eventType: 'awaiting_supplier_payment',
+        severity: 'warning',
+        orderRef: order.order_ref,
+        title: `Awaiting Supplier Payment (${order.order_ref})`,
+        message: `CJ Order ${cjRes.cjOrderId} created in Option B manual payment mode. Pay $${supplierDueUsd.toFixed(2)} USD in CJdropshipping > Dropshipping Orders.`,
+        metadata: { orderRef: order.order_ref, cjOrderId: cjRes.cjOrderId, supplierDueUsd },
+      });
+      sendAdminAlertEmail({
+        subject: `Awaiting Supplier Payment: ${order.order_ref} ($${supplierDueUsd.toFixed(2)} USD)`,
+        heading: 'Manual CJ Supplier Payment Required',
+        summary: `Customer payment was verified and CJ order ${cjRes.cjOrderId} was created with payType=3 (unpaid). Open CJdropshipping to complete supplier payment.`,
+        details: [
+          { label: 'Order Reference', value: order.order_ref },
+          { label: 'CJ Order ID', value: cjRes.cjOrderId },
+          { label: 'Supplier Due (USD)', value: `$${supplierDueUsd.toFixed(2)}` },
+        ],
+      }).catch(() => undefined);
+    }
 
     return {
       success: true,
@@ -860,6 +887,7 @@ async function finalizeVerifiedPaystackOrder(
   verified: boolean;
   deduplicated?: boolean;
   supabaseSynced?: boolean;
+  emailConfirmationSent?: boolean;
   paymentStatus: 'paid' | 'failed' | 'abandoned' | 'cancelled';
   rawStatus?: string;
   gatewayResponse?: string | null;
@@ -887,6 +915,7 @@ async function executeFinalizeVerifiedPaystackOrder(
   verified: boolean;
   deduplicated?: boolean;
   supabaseSynced?: boolean;
+  emailConfirmationSent?: boolean;
   paymentStatus: 'paid' | 'failed' | 'abandoned' | 'cancelled';
   rawStatus?: string;
   gatewayResponse?: string | null;
@@ -951,6 +980,19 @@ async function executeFinalizeVerifiedPaystackOrder(
   const rawStatus = String(tx?.status || '').toLowerCase();
 
   if (rawStatus === 'success') {
+    const activeGatewayMode = paystackClient.getMode();
+    if (
+      (activeGatewayMode === 'live' && tx?.domain && tx.domain !== 'live') ||
+      (activeGatewayMode === 'test' && tx?.domain && tx.domain !== 'test')
+    ) {
+      return {
+        verified: false,
+        paymentStatus: 'failed',
+        rawStatus,
+        message: 'Paystack transaction environment does not match active server gateway mode.',
+      };
+    }
+
     if (!draftRecord || expectedAmountKobo < 100) {
       return {
         verified: false,
@@ -1022,6 +1064,7 @@ async function executeFinalizeVerifiedPaystackOrder(
     });
 
     let orderToReturn = order;
+    let emailConfirmationSent = false;
     if (!deduplicated) {
       const displayTotal =
         typeof orderToReturn.usd_display_price === 'number' && orderToReturn.usd_display_price > 0
@@ -1059,12 +1102,15 @@ async function executeFinalizeVerifiedPaystackOrder(
         ],
       }).catch(() => undefined);
 
-      await sendOrderLifecycleEmail(orderToReturn, 'order_confirmed').catch((err) => {
+      const emailRes = await sendOrderLifecycleEmail(orderToReturn, 'order_confirmed').catch((err) => {
         console.warn('[Paystack Verify] Confirmation email warning:', err);
+        return { sent: false };
       });
+      emailConfirmationSent = Boolean(emailRes?.sent);
     }
 
     // Auto-dispatch verified Live Mode orders to CJdropshipping (keep Test Mode strictly blocked)
+    // Option B (default CJ_PAY_TYPE=3): creates the unpaid CJ order and leaves supplier payment manual.
     if (expectedMode === 'live' && cjClient.hasApiKey() && !orderToReturn.cj_order_id) {
       try {
         console.log(
@@ -1073,9 +1119,12 @@ async function executeFinalizeVerifiedPaystackOrder(
         const dispatchRes = await dispatchOrderRecordToCj(orderToReturn);
         if (dispatchRes.success && dispatchRes.order) {
           orderToReturn = dispatchRes.order;
-          const autoPay = await settleCjSupplierPayment(orderToReturn.order_ref, { trigger: 'auto' });
-          if (autoPay.order) {
-            orderToReturn = autoPay.order;
+          const cjPayType = Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3;
+          if (cjPayType === 2) {
+            const autoPay = await settleCjSupplierPayment(orderToReturn.order_ref, { trigger: 'auto' });
+            if (autoPay.order) {
+              orderToReturn = autoPay.order;
+            }
           }
         }
       } catch (err: any) {
@@ -1094,6 +1143,7 @@ async function executeFinalizeVerifiedPaystackOrder(
       verified: true,
       deduplicated,
       supabaseSynced,
+      emailConfirmationSent,
       paymentStatus: 'paid',
       rawStatus,
       gatewayResponse: tx?.gateway_response || 'Successful',
@@ -1191,16 +1241,17 @@ export function createApiApp(): Express {
           await finalizeVerifiedPaystackOrder(ref);
         } else if ((eventName === 'charge.failed' || eventName === 'charge.abandoned') && ref) {
           const nextStatus = eventName === 'charge.failed' ? 'failed' : 'abandoned';
+          const session = await getPendingPaymentSession(ref);
           await updatePendingPaymentSession(ref, {
             status: nextStatus,
             gatewayResponse: eventPayload?.data?.gateway_response || eventName,
           });
           await recordPaymentTransaction({
             payment_reference: ref,
-            order_ref: null,
-            email: eventPayload?.data?.customer?.email || 'unknown',
-            amount_kobo: Number(eventPayload?.data?.amount || 0),
-            currency: (String(eventPayload?.data?.currency || 'NGN').toUpperCase() as SupportedCurrency),
+            order_ref: session?.orderRefCandidate || null,
+            email: eventPayload?.data?.customer?.email || session?.email || 'unknown',
+            amount_kobo: Number(eventPayload?.data?.amount || session?.amountKobo || 0),
+            currency: (String(eventPayload?.data?.currency || session?.currency || 'NGN').toUpperCase() as SupportedCurrency),
             payment_mode: eventPayload?.data?.domain === 'live' ? 'live' : 'test',
             payment_status: nextStatus,
             channel: eventPayload?.data?.channel || null,
@@ -1212,7 +1263,10 @@ export function createApiApp(): Express {
         return res.status(200).json({ received: true });
       } catch (err: any) {
         console.error('[Paystack Webhook Error]:', err);
-        return res.status(400).json({ error: 'Invalid webhook payload' });
+        if (err instanceof SyntaxError) {
+          return res.status(400).json({ error: 'Invalid webhook payload' });
+        }
+        return res.status(500).json({ error: 'Temporary server error processing webhook' });
       }
     }
   );
@@ -1223,9 +1277,11 @@ export function createApiApp(): Express {
     express.raw({ type: 'application/json' }),
     async (req: Request, res: Response) => {
       try {
-        const rawBody = Buffer.isBuffer(req.body)
-          ? req.body
-          : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
+        const rawBody = Buffer.isBuffer((req as any).rawBody)
+          ? ((req as any).rawBody as Buffer)
+          : Buffer.isBuffer(req.body)
+            ? req.body
+            : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
 
         const signHeader = (req.headers['sign'] || req.headers['Sign']) as string | undefined;
         const customSecretHeader = (req.headers['x-cj-webhook-secret'] || req.headers['X-CJ-Webhook-Secret']) as string | undefined;
@@ -1705,6 +1761,7 @@ export function createApiApp(): Express {
         verified: true,
         deduplicated: Boolean(result.deduplicated),
         supabaseSynced: Boolean(result.supabaseSynced),
+        emailConfirmationSent: Boolean(result.emailConfirmationSent),
         orderRef: result.order.order_ref,
         currency: result.order.currency,
         unitPrice: result.order.unit_price,
@@ -2106,8 +2163,10 @@ export function createApiApp(): Express {
           supabaseError: supabaseHealth.error,
           emailConfigured: emailStatus.configured,
           emailProvider: emailStatus.provider,
+          emailFromAddress: emailStatus.fromAddress,
           emailTestingMode: emailStatus.testingMode,
           emailDomainWarning: emailStatus.domainWarning,
+          emailTestRecipientConfigured: Boolean((process.env.RESEND_TEST_EMAIL || '').trim()),
           paystackConfigured: paystackClient.isConfigured(),
           paystackMode: paystackClient.getMode(),
         },

@@ -20,6 +20,7 @@ import {
   Check,
   Receipt,
   Volume2,
+  ExternalLink,
 } from 'lucide-react';
 import { PublicPricingConfig } from '../types';
 import { computeDiscountPercent, formatNgn, formatUsd } from '../lib/currency';
@@ -1074,6 +1075,16 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                   <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/30 text-cyan-300 font-mono text-[11px] flex items-center gap-1">
                                     CJ: {ord.cj_order_id} ({ord.cj_order_status || 'CREATED'})
                                   </span>
+                                  <a
+                                    href="https://cjdropshipping.com/buyer/order.html"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-1.5 rounded-lg bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-600/30 font-semibold flex items-center gap-1.5"
+                                    title="Open CJdropshipping Dropshipping Orders page to pay manually"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
+                                    <span>Open CJ to Pay</span>
+                                  </a>
                                   {ord.cj_payment_status !== 'supplier_payment_confirmed' &&
                                     ord.cj_order_status !== 'PAID' &&
                                     ord.cj_order_status !== 'SHIPPED' &&
@@ -1081,11 +1092,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                       <button
                                         type="button"
                                         disabled={actionBusyRef === ord.order_ref}
-                                        onClick={() => handleOrderAction(ord.order_ref, 'pay_cj_balance')}
+                                        onClick={() => handleOrderAction(ord.order_ref, 'sync_tracking')}
                                         className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 font-semibold flex items-center gap-1.5"
+                                        title="Check CJ to verify if manual payment has been processed"
                                       >
-                                        <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
-                                        <span>Complete Supplier Payment (${supDueUsd.toFixed(2)})</span>
+                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                        <span>Verify Manual Payment</span>
                                       </button>
                                     )}
                                   <button
@@ -1287,14 +1299,36 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                 </div>
 
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Customer Email Notification Ledger</h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      {integrations?.emailTestingMode
-                        ? 'Resend testing sender (onboarding@resend.dev) is active: customer emails are safely paused & logged until your custom domain is verified.'
-                        : 'Live customer email dispatch ledger across all order milestones.'}
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Customer Email Notification Ledger</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {integrations?.emailTestingMode
+                          ? 'Resend testing sender (onboarding@resend.dev) is active: customer emails are safely paused & logged until your custom domain is verified.'
+                          : 'Live customer email dispatch ledger across all order milestones.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                        From: <strong className="text-cyan-300">{integrations?.emailFromAddress || 'Not Set'}</strong>
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border ${
+                          integrations?.emailTestRecipientConfigured
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        Admin Alert Email: {integrations?.emailTestRecipientConfigured ? 'Configured' : 'Set RESEND_TEST_EMAIL'}
+                      </span>
+                    </div>
                   </div>
+                  {integrations?.emailDomainWarning && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      <span>{integrations.emailDomainWarning}</span>
+                    </div>
+                  )}
                   {notifications.length === 0 ? (
                     <p className="text-xs text-slate-400">No customer email events logged yet.</p>
                   ) : (

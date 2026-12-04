@@ -169,7 +169,7 @@ class PaystackClient {
 
   public verifyWebhookSignature(rawBody: Buffer, signatureHeader?: string): boolean {
     const secret = this.getSecretKey();
-    if (!secret || !signatureHeader) return false;
+    if (!secret || !signatureHeader || !rawBody || rawBody.length === 0) return false;
     const expected = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
     const a = Buffer.from(expected, 'utf8');
     const b = Buffer.from(signatureHeader.trim().toLowerCase(), 'utf8');
@@ -215,8 +215,9 @@ class PaystackClient {
     if (!res.ok || !json?.status || !json?.data?.access_code) {
       const rawMsg = json?.message || `Paystack initialization failed (HTTP ${res.status}).`;
       if (res.status === 401 || /invalid key/i.test(rawMsg)) {
+        const modeLabel = mode === 'live' ? 'Live Mode' : 'Test Mode';
         throw new Error(
-          'Paystack rejected the server PAYSTACK_SECRET_KEY. Verify PAYSTACK_PUBLIC_KEY, PAYSTACK_SECRET_KEY, and PAYSTACK_MODE belong to the same Paystack Test Mode account.'
+          `Paystack rejected the server PAYSTACK_SECRET_KEY. Verify PAYSTACK_PUBLIC_KEY, PAYSTACK_SECRET_KEY, and PAYSTACK_MODE belong to the same Paystack ${modeLabel} account.`
         );
       }
       throw new Error(rawMsg);
@@ -227,6 +228,7 @@ class PaystackClient {
 
   public async verifyTransaction(reference: string): Promise<PaystackVerifyResponse> {
     const secret = this.getSecretKey();
+    const mode = this.getMode();
     if (!secret) {
       throw new Error('Paystack secret key is not configured on the server.');
     }
@@ -257,8 +259,9 @@ class PaystackClient {
     if (!res.ok && !json?.data) {
       const rawMsg = json?.message || `Unable to verify transaction (HTTP ${res.status}).`;
       if (res.status === 401 || /invalid key/i.test(rawMsg)) {
+        const modeLabel = mode === 'live' ? 'Live Mode' : 'Test Mode';
         throw new Error(
-          'Paystack rejected the server PAYSTACK_SECRET_KEY during verification. Verify PAYSTACK_PUBLIC_KEY and PAYSTACK_SECRET_KEY belong to the same Paystack Test Mode account.'
+          `Paystack rejected the server PAYSTACK_SECRET_KEY during verification. Verify PAYSTACK_PUBLIC_KEY and PAYSTACK_SECRET_KEY belong to the same Paystack ${modeLabel} account.`
         );
       }
       throw new Error(rawMsg);

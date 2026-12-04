@@ -65,8 +65,19 @@ CREATE INDEX IF NOT EXISTS idx_orders_cj_order_id ON public.orders (cj_order_id)
 CREATE INDEX IF NOT EXISTS idx_orders_payment_reference ON public.orders (payment_reference);
 CREATE INDEX IF NOT EXISTS idx_orders_payment_status ON public.orders (payment_status);
 CREATE INDEX IF NOT EXISTS idx_orders_cj_payment_status ON public.orders (cj_payment_status);
+CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_email_lower ON public.orders (lower(email));
+
+-- Ensure uniqueness even if payment_reference or idempotency_key existed on older tables prior to UNIQUE constraint
+CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_payment_reference
+  ON public.orders (payment_reference)
+  WHERE payment_reference IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_idempotency_key
+  ON public.orders (idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 
 -- 2. Customer Notification Ledger (Guarantees zero duplicate emails per order milestone)
+-- Note: order_ref is intentionally a soft reference so fallback/reconciliation logs never fail with FK errors.
 CREATE TABLE IF NOT EXISTS public.order_notifications (
     id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
     order_ref TEXT NOT NULL,
@@ -79,7 +90,14 @@ CREATE TABLE IF NOT EXISTS public.order_notifications (
     CONSTRAINT uq_order_notification_event UNIQUE (order_ref, event_type)
 );
 
+ALTER TABLE public.order_notifications ADD COLUMN IF NOT EXISTS error_message TEXT;
+ALTER TABLE public.order_notifications ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_order_notifications_order_ref ON public.order_notifications (order_ref);
+CREATE INDEX IF NOT EXISTS idx_order_notifications_sent_at ON public.order_notifications (sent_at DESC);
+
 -- 3. Persistent Administrator Notification Feed (Unread Paid Orders, Supplier Payment & Fulfillment Alerts)
+-- Note: order_ref is nullable and intentionally a soft reference because failed payment alerts are logged without creating an order row.
 CREATE TABLE IF NOT EXISTS public.admin_notifications (
     id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
     notification_key TEXT UNIQUE NOT NULL,
@@ -94,6 +112,12 @@ CREATE TABLE IF NOT EXISTS public.admin_notifications (
     created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+ALTER TABLE public.admin_notifications ADD COLUMN IF NOT EXISTS severity TEXT DEFAULT 'info' NOT NULL;
+ALTER TABLE public.admin_notifications ADD COLUMN IF NOT EXISTS order_ref TEXT;
+ALTER TABLE public.admin_notifications ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb NOT NULL;
+ALTER TABLE public.admin_notifications ADD COLUMN IF NOT EXISTS is_read BOOLEAN DEFAULT false NOT NULL;
+ALTER TABLE public.admin_notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_admin_notifications_unread ON public.admin_notifications (is_read, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_notifications_order_ref ON public.admin_notifications (order_ref);
 
@@ -104,7 +128,11 @@ CREATE TABLE IF NOT EXISTS public.store_settings (
     updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_store_settings_updated_at ON public.store_settings (updated_at DESC);
+
 -- 5. Paystack Payment Transactions Ledger (Saves all initialized, paid, failed, abandoned, cancelled attempts)
+-- Note: order_ref is intentionally a soft reference because initialized/failed/abandoned/cancelled attempts occur before or without an order row.
 CREATE TABLE IF NOT EXISTS public.payment_transactions (
     id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
     payment_reference TEXT UNIQUE NOT NULL,
@@ -121,8 +149,17 @@ CREATE TABLE IF NOT EXISTS public.payment_transactions (
     updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS order_ref TEXT;
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS payment_mode TEXT DEFAULT 'test' NOT NULL;
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS channel TEXT;
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS gateway_response TEXT;
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+ALTER TABLE public.payment_transactions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_ref ON public.payment_transactions (payment_reference);
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_order_ref ON public.payment_transactions (order_ref);
+CREATE INDEX IF NOT EXISTS idx_payment_transactions_updated_at ON public.payment_transactions (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_transactions_status ON public.payment_transactions (payment_status);
 
 -- 6. Enable Strict Row Level Security (RLS)
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
@@ -135,14 +172,47 @@ ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow public customer order creation" ON public.orders;
 DROP POLICY IF EXISTS "Allow admin read access on orders" ON public.orders;
 DROP POLICY IF EXISTS "Service role full access on orders" ON public.orders;
+DROP POLICY IF EXISTS "Service role full access on order_notifications" ON public.order_notifications;
+DROP POLICY IF EXISTS "Service role full access on admin_notifications" ON public.admin_notifications;
+DROP POLICY IF EXISTS "Service role full access on store_settings" ON public.store_settings;
+DROP POLICY IF EXISTS "Service role full access on payment_transactions" ON public.payment_transactions;
 
 -- Orders, payments, notifications, and settings are managed strictly server-side via SUPABASE_SERVICE_ROLE_KEY.
--- Public anon clients have zero direct read/write access to any table.
-CREATE POLICY "Allow admin read access on orders"
+-- Public anon and authenticated browser clients have zero direct read/write access to any table.
+CREATE POLICY "Service role full access on orders"
 ON public.orders
-FOR SELECT
+FOR ALL
 TO service_role
-USING (true);
+USING (true)
+WITH CHECK (true);
+
+CREATE POLICY "Service role full access on order_notifications"
+ON public.order_notifications
+FOR ALL
+TO service_role
+USING (true)
+WITH CHECK (true);
+
+CREATE POLICY "Service role full access on admin_notifications"
+ON public.admin_notifications
+FOR ALL
+TO service_role
+USING (true)
+WITH CHECK (true);
+
+CREATE POLICY "Service role full access on store_settings"
+ON public.store_settings
+FOR ALL
+TO service_role
+USING (true)
+WITH CHECK (true);
+
+CREATE POLICY "Service role full access on payment_transactions"
+ON public.payment_transactions
+FOR ALL
+TO service_role
+USING (true)
+WITH CHECK (true);
 
 -- 7. Seed Default Store Selling Price ($31.50 USD display / $50.00 original / ₦44,000 NGN Paystack, editable anytime in Admin Dashboard)
 INSERT INTO public.store_settings (key, value)

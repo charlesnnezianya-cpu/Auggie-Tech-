@@ -118,6 +118,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [confirmedTotalNgn, setConfirmedTotalNgn] = useState<number>(0);
   const [confirmedCurrency, setConfirmedCurrency] = useState<SupportedCurrency>('NGN');
   const [confirmedMode, setConfirmedMode] = useState<'test' | 'live'>('test');
+  const [emailConfirmationSent, setEmailConfirmationSent] = useState<boolean>(false);
 
   const isBusy = paymentPhase !== 'idle';
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
@@ -274,6 +275,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setConfirmedTotalNgn(verifyData.totalAmount ?? txTotal);
       setConfirmedCurrency((verifyData.currency || txCurrency) as SupportedCurrency);
       setConfirmedMode(verifyData.paymentMode === 'live' ? 'live' : 'test');
+      setEmailConfirmationSent(Boolean(verifyData.emailConfirmationSent));
       setPaymentPhase('idle');
       setStep('success');
     } catch (err: any) {
@@ -376,6 +378,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setConfirmedTotalNgn(initData.totalAmount ?? txTotal);
         setConfirmedCurrency((initData.currency || txCurrency) as SupportedCurrency);
         setConfirmedMode(initData.paymentMode === 'live' ? 'live' : 'test');
+        setEmailConfirmationSent(false);
         setPaymentPhase('idle');
         setStep('success');
         return;
@@ -865,7 +868,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               Thank You, {formData.fullName}!
             </h2>
             <p className="text-slate-300 text-xs sm:text-sm max-w-sm mx-auto mb-6">
-              Your payment for {quantity}x {activeVariant?.variantKey || 'Standard'} ({product.name}) has been verified. Confirmation updates have been sent to {formData.email}.
+              Your payment for {quantity}x {activeVariant?.variantKey || 'Standard'} ({product.name}) has been verified.{' '}
+              {emailConfirmationSent
+                ? `Confirmation updates have been sent to ${formData.email}.`
+                : 'Save your Order Reference below to track live order status anytime.'}
             </p>
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 max-w-xs mx-auto mb-6 text-left text-xs space-y-2 font-mono">
