@@ -239,9 +239,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setFeedbackMsg(null);
     }
     try {
-      const result = await safeFetchJson<any>('/api/admin/dashboard', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const result = await safeFetchJson<any>(
+        `/api/admin/dashboard${silent ? '' : '?refresh=1'}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
       if (result.status === 401) {
         setAdminToken('');
         return;
@@ -430,8 +433,14 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                 : `Order ${orderRef} confirmed${action === 'confirm_dispatch' ? ' and dispatched to CJ' : ''}.`,
       });
       await loadDashboard(adminToken, true);
+      if (data.order?.order_ref && data.order?.status) {
+        setStatusDraftMap((prev) => ({
+          ...prev,
+          [data.order.order_ref]: String(data.order.status),
+        }));
+      }
       if (selectedOrderModal?.order_ref === orderRef && data.order) {
-        setSelectedOrderModal(data.order);
+        openOrderModal(data.order);
       }
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err.message || 'Order action failed' });
@@ -1001,19 +1010,41 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         : 'Set PAYSTACK Keys'}
                   </span>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                   <span className="text-slate-400">CJdropshipping API</span>
-                  <span className={integrations.cjConfigured ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                    {integrations.cjConfigured ? `Connected (payType ${integrations.cjPayType || 3})` : 'Missing CJ_API_KEY'}
+                  <span
+                    className={
+                      !integrations.cjConfigured
+                        ? 'text-amber-400 font-bold'
+                        : integrations.cjAuthenticated
+                          ? 'text-emerald-400 font-bold'
+                          : 'text-rose-400 font-bold'
+                    }
+                    title={integrations.cjAuthError || undefined}
+                  >
+                    {!integrations.cjConfigured
+                      ? 'Missing CJ_API_KEY'
+                      : integrations.cjAuthenticated
+                        ? `Connected (payType ${integrations.cjPayType || 3})`
+                        : 'Auth Failed'}
                   </span>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                   <span className="text-slate-400">CJ Wallet Balance</span>
-                  <span className={cjBalance && typeof cjBalance.amount === 'number' ? 'text-emerald-400 font-bold font-mono' : 'text-slate-400'}>
+                  <span
+                    className={
+                      cjBalance && typeof cjBalance.amount === 'number'
+                        ? 'text-emerald-400 font-bold font-mono'
+                        : integrations.cjConfigured
+                          ? 'text-amber-400 font-bold'
+                          : 'text-slate-400'
+                    }
+                    title={integrations.cjBalanceError || undefined}
+                  >
                     {cjBalance && typeof cjBalance.amount === 'number'
                       ? `$${cjBalance.amount.toFixed(2)} USD`
                       : integrations.cjConfigured
-                        ? 'Connected'
+                        ? 'Unavailable'
                         : 'Missing Key'}
                   </span>
                 </div>
@@ -1042,19 +1073,37 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <span className="text-slate-400">Email Provider</span>
                   <span
                     className={
-                      integrations.emailConfigured && !integrations.emailDomainWarning
-                        ? 'text-emerald-400 font-bold'
-                        : 'text-amber-400 font-bold'
+                      integrations.emailProvider === 'resend' &&
+                      integrations.resendKeyConfigured &&
+                      integrations.resendConnected === false
+                        ? 'text-rose-400 font-bold'
+                        : integrations.emailReadyForCustomers
+                          ? 'text-emerald-400 font-bold'
+                          : 'text-amber-400 font-bold'
                     }
-                    title={integrations.emailDomainWarning || undefined}
+                    title={integrations.emailDomainWarning || integrations.resendError || undefined}
                   >
                     {!integrations.emailConfigured
                       ? 'Set EMAIL_FROM / RESEND Key'
-                      : integrations.emailTestingMode
-                        ? 'RESEND (Testing Only)'
-                        : integrations.emailDomainWarning
-                          ? `${integrations.emailProvider.toUpperCase()} (Verify Domain)`
-                          : `${integrations.emailProvider.toUpperCase()} (Customer Ready)`}
+                      : integrations.emailProvider === 'resend' && integrations.resendConnected === false
+                        ? integrations.resendDomainState === 'auth_failed'
+                          ? 'RESEND (Auth Failed)'
+                          : 'RESEND (API Unreachable)'
+                        : integrations.emailTestingMode
+                          ? 'RESEND (Testing Only)'
+                          : integrations.emailProvider === 'resend'
+                            ? integrations.resendDomainVerified
+                              ? 'RESEND (Customer Ready)'
+                              : integrations.resendDomainState === 'pending'
+                                ? 'RESEND (Pending DNS)'
+                                : integrations.resendDomainState === 'not_added'
+                                  ? 'RESEND (Domain Not Added)'
+                                  : integrations.resendDomainState === 'restricted_key'
+                                    ? 'RESEND (Domain Unverified)'
+                                    : 'RESEND (Verify Domain)'
+                            : integrations.emailReadyForCustomers
+                              ? `${integrations.emailProvider.toUpperCase()} (Customer Ready)`
+                              : `${integrations.emailProvider.toUpperCase()} (Verify Domain)`}
                   </span>
                 </div>
               </div>
@@ -1581,17 +1630,71 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-                      <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
-                        From: <strong className="text-cyan-300">{integrations?.emailFromAddress || 'Not Set'}</strong>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border ${
+                          integrations?.emailConfigured && integrations?.emailFromAddress
+                            ? integrations?.emailReadyForCustomers
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                        }`}
+                      >
+                        From: <strong>{integrations?.emailFromAddress || 'Not Set'}</strong>
                       </span>
                       <span
                         className={`px-2.5 py-1 rounded-lg border ${
-                          integrations?.supportEmail
+                          integrations?.resendConnected === true
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : integrations?.resendKeyConfigured
+                              ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                        title={integrations?.resendError || undefined}
+                      >
+                        Resend API:{' '}
+                        {integrations?.resendConnected === true
+                          ? 'Connected'
+                          : integrations?.resendKeyConfigured
+                            ? integrations?.resendDomainState === 'auth_failed'
+                              ? 'Auth Failed'
+                              : 'Connection Error'
+                            : integrations?.emailProvider === 'smtp'
+                              ? 'SMTP Active'
+                              : 'Key Missing'}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border ${
+                          integrations?.resendDomainVerified
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                         }`}
                       >
-                        Support: {integrations?.supportEmail || 'Set SUPPORT_EMAIL'}
+                        Domain:{' '}
+                        {integrations?.resendDomainVerified
+                          ? `Verified (${integrations?.resendSenderDomain || 'Custom'})`
+                          : integrations?.emailTestingMode
+                            ? 'Testing Sender (onboarding@resend.dev)'
+                            : integrations?.resendDomainState === 'pending'
+                              ? `Pending DNS (${integrations?.resendDomainStatusRaw || 'pending'})`
+                              : integrations?.resendDomainState === 'not_added'
+                                ? 'Not Added in Resend'
+                                : integrations?.resendDomainState === 'restricted_key'
+                                  ? 'Send-Only Key (Verify in Resend)'
+                                  : 'Unverified'}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border ${
+                          integrations?.supportEmailConfigured
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        Support:{' '}
+                        {integrations?.supportEmailConfigured
+                          ? integrations.supportEmail
+                          : integrations?.supportEmail
+                            ? `${integrations.supportEmail} (Fallback — Set SUPPORT_EMAIL)`
+                            : 'Set SUPPORT_EMAIL'}
                       </span>
                       <span
                         className={`px-2.5 py-1 rounded-lg border ${
@@ -1600,14 +1703,29 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                             : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                         }`}
                       >
-                        Admin Alert Email: {integrations?.emailTestRecipientConfigured ? 'Configured' : 'Set RESEND_TEST_EMAIL'}
+                        Admin Alert Email:{' '}
+                        {integrations?.emailTestRecipientConfigured
+                          ? integrations.emailTestRecipient
+                          : 'Set ADMIN_ALERT_EMAIL'}
                       </span>
                     </div>
                   </div>
-                  {integrations?.emailDomainWarning && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                      <span>{integrations.emailDomainWarning}</span>
+                  {(integrations?.emailDomainWarning || integrations?.resendError) && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                        integrations?.resendConnected === false && integrations?.resendKeyConfigured
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      <AlertCircle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          integrations?.resendConnected === false && integrations?.resendKeyConfigured
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                        }`}
+                      />
+                      <span>{integrations.emailDomainWarning || integrations.resendError}</span>
                     </div>
                   )}
                   {notifications.length === 0 ? (
@@ -2078,6 +2196,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                               <img
                                 src={v.image}
                                 alt={v.variantKey}
+                                onError={(e) => {
+                                  const fallback = '/src/assets/images/fd308_front_hardware_1796218535443.jpg';
+                                  if (e.currentTarget.getAttribute('src') !== fallback) {
+                                    e.currentTarget.src = fallback;
+                                  }
+                                }}
                                 className="w-11 h-11 rounded-lg object-cover border border-slate-800 shrink-0"
                               />
                             )}

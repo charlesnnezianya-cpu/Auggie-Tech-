@@ -39,6 +39,15 @@ function cleanEmailEnv(name: string): string {
     .trim();
 }
 
+function isPlaceholderDomain(email: string): boolean {
+  const domain = (email.split('@')[1] || '').toLowerCase();
+  return (
+    domain === 'yourdomain.com' ||
+    domain === 'your-domain.com' ||
+    domain === 'placeholder.com'
+  );
+}
+
 export function isTestingSenderAddress(fromAddress: string): boolean {
   return /@resend\.dev\b/i.test(fromAddress);
 }
@@ -52,10 +61,18 @@ function isValidEmailAddress(email: string): boolean {
   return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email.trim());
 }
 
+export function isSupportEmailExplicitlyConfigured(): boolean {
+  const explicitRaw = cleanEmailEnv('SUPPORT_EMAIL');
+  const explicitEmail = extractSenderEmail(explicitRaw);
+  return Boolean(
+    explicitEmail && isValidEmailAddress(explicitEmail) && !isPlaceholderDomain(explicitEmail)
+  );
+}
+
 export function getSupportEmail(): string | null {
   const explicitRaw = cleanEmailEnv('SUPPORT_EMAIL');
   const explicitEmail = extractSenderEmail(explicitRaw);
-  if (explicitEmail && isValidEmailAddress(explicitEmail)) {
+  if (explicitEmail && isValidEmailAddress(explicitEmail) && !isPlaceholderDomain(explicitEmail)) {
     return explicitEmail;
   }
   const status = getEmailProviderStatus();
@@ -68,10 +85,31 @@ export function getSupportEmail(): string | null {
   return null;
 }
 
+export function getAdminAlertEmail(): string | null {
+  const testEmail = extractSenderEmail(cleanEmailEnv('RESEND_TEST_EMAIL'));
+  const adminAlertEmail = extractSenderEmail(cleanEmailEnv('ADMIN_ALERT_EMAIL'));
+  const validTest =
+    testEmail && isValidEmailAddress(testEmail) && !isPlaceholderDomain(testEmail)
+      ? testEmail
+      : null;
+  const validAdmin =
+    adminAlertEmail && isValidEmailAddress(adminAlertEmail) && !isPlaceholderDomain(adminAlertEmail)
+      ? adminAlertEmail
+      : null;
+
+  const fromAddress = cleanEmailEnv('EMAIL_FROM');
+  const testingMode = Boolean(fromAddress && isTestingSenderAddress(extractSenderEmail(fromAddress)));
+  if (testingMode) {
+    return validTest || validAdmin;
+  }
+  return validAdmin || validTest;
+}
+
 export function getEmailProviderStatus(): {
   configured: boolean;
   provider: 'resend' | 'smtp' | 'none';
   fromAddress: string;
+  senderDomain: string | null;
   testingMode: boolean;
   readyForCustomers: boolean;
   domainWarning: string | null;
@@ -79,23 +117,26 @@ export function getEmailProviderStatus(): {
   const fromAddress = cleanEmailEnv('EMAIL_FROM');
   const senderEmail = extractSenderEmail(fromAddress);
   const validSender = Boolean(senderEmail && isValidEmailAddress(senderEmail));
+  const senderDomain = validSender ? senderEmail.split('@')[1].toLowerCase() : null;
   const freeEmailDomain = /@(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|icloud\.com)\b/i.test(
     senderEmail
   );
   const vercelAppDomain = /\.vercel\.app$/i.test(senderEmail);
+  const placeholderDomain = validSender && isPlaceholderDomain(senderEmail);
   const testingMode = Boolean(senderEmail && isTestingSenderAddress(senderEmail));
 
   if (cleanEmailEnv('RESEND_API_KEY')) {
-    if (!fromAddress || !validSender) {
+    if (!fromAddress || !validSender || placeholderDomain) {
       return {
         configured: false,
         provider: 'resend',
         fromAddress,
+        senderDomain,
         testingMode: false,
         readyForCustomers: false,
         domainWarning: !fromAddress
           ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
-          : 'EMAIL_FROM is malformed. Use "onboarding@resend.dev" for testing or "Auggie Tech <orders@yourdomain.com>" once verified.',
+          : 'EMAIL_FROM is invalid or placeholder. Use "onboarding@resend.dev" for testing or "Auggie Tech <orders@yourdomain.com>" once verified.',
       };
     }
     const domainWarning = testingMode
@@ -110,6 +151,7 @@ export function getEmailProviderStatus(): {
       configured: true,
       provider: 'resend',
       fromAddress,
+      senderDomain,
       testingMode,
       readyForCustomers: !testingMode && !domainWarning,
       domainWarning,
@@ -117,16 +159,17 @@ export function getEmailProviderStatus(): {
   }
 
   if (process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
-    if (!fromAddress || !validSender) {
+    if (!fromAddress || !validSender || placeholderDomain) {
       return {
         configured: false,
         provider: 'smtp',
         fromAddress,
+        senderDomain,
         testingMode: false,
         readyForCustomers: false,
         domainWarning: !fromAddress
           ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
-          : 'EMAIL_FROM is malformed. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
+          : 'EMAIL_FROM is invalid or placeholder. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
       };
     }
     const isResendSmtp = /resend\.com/i.test(process.env.SMTP_HOST);
@@ -143,6 +186,7 @@ export function getEmailProviderStatus(): {
       configured: true,
       provider: 'smtp',
       fromAddress,
+      senderDomain,
       testingMode: smtpTesting,
       readyForCustomers: !smtpTesting && !domainWarning,
       domainWarning,
@@ -153,10 +197,188 @@ export function getEmailProviderStatus(): {
     configured: false,
     provider: 'none',
     fromAddress,
+    senderDomain: null,
     testingMode: false,
     readyForCustomers: false,
     domainWarning: null,
   };
+}
+
+export type ResendDomainVerificationState =
+  | 'unconfigured'
+  | 'testing_sender'
+  | 'verified'
+  | 'pending'
+  | 'not_added'
+  | 'restricted_key'
+  | 'auth_failed'
+  | 'network_error';
+
+export interface ResendHealthReport {
+  resendKeyConfigured: boolean;
+  resendConnected: boolean;
+  resendError: string | null;
+  domainVerified: boolean;
+  domainState: ResendDomainVerificationState;
+  domainStatusRaw: string | null;
+  senderDomain: string | null;
+}
+
+let cachedResendHealth: {
+  cacheKey: string;
+  expiresAt: number;
+  report: ResendHealthReport;
+} | null = null;
+
+export async function verifyResendConnectionAndDomain(
+  forceRefresh = false
+): Promise<ResendHealthReport> {
+  const apiKey = cleanEmailEnv('RESEND_API_KEY');
+  const status = getEmailProviderStatus();
+
+  if (!apiKey) {
+    return {
+      resendKeyConfigured: false,
+      resendConnected: false,
+      resendError: 'RESEND_API_KEY is not configured on the server.',
+      domainVerified: false,
+      domainState: 'unconfigured',
+      domainStatusRaw: null,
+      senderDomain: status.senderDomain,
+    };
+  }
+
+  const cacheKey = `${apiKey.slice(0, 8)}:${apiKey.length}:${status.fromAddress}:${status.testingMode}`;
+  if (!forceRefresh && cachedResendHealth && cachedResendHealth.cacheKey === cacheKey && Date.now() < cachedResendHealth.expiresAt) {
+    return cachedResendHealth.report;
+  }
+
+  let report: ResendHealthReport;
+  try {
+    const res = await fetch('https://api.resend.com/domains', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+
+    const rawText = await res.text().catch(() => '');
+    let json: any = null;
+    try {
+      json = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      json = null;
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      const msg = String(json?.message || rawText || '');
+      const isRestrictedSendingKey = /restricted|only send|permission/i.test(msg);
+      if (isRestrictedSendingKey) {
+        report = {
+          resendKeyConfigured: true,
+          resendConnected: true,
+          resendError: null,
+          domainVerified: false,
+          domainState: status.testingMode ? 'testing_sender' : 'restricted_key',
+          domainStatusRaw: 'restricted_api_key',
+          senderDomain: status.senderDomain,
+        };
+      } else {
+        report = {
+          resendKeyConfigured: true,
+          resendConnected: false,
+          resendError: `Resend rejected RESEND_API_KEY (HTTP ${res.status}${msg ? `: ${msg}` : ''}).`,
+          domainVerified: false,
+          domainState: 'auth_failed',
+          domainStatusRaw: null,
+          senderDomain: status.senderDomain,
+        };
+      }
+    } else if (!res.ok) {
+      report = {
+        resendKeyConfigured: true,
+        resendConnected: false,
+        resendError: `Resend API returned HTTP ${res.status}.`,
+        domainVerified: false,
+        domainState: 'network_error',
+        domainStatusRaw: null,
+        senderDomain: status.senderDomain,
+      };
+    } else {
+      const domains: Array<{ name?: string; status?: string }> = Array.isArray(json?.data)
+        ? json.data
+        : [];
+      if (status.testingMode) {
+        report = {
+          resendKeyConfigured: true,
+          resendConnected: true,
+          resendError: null,
+          domainVerified: false,
+          domainState: 'testing_sender',
+          domainStatusRaw: 'onboarding@resend.dev',
+          senderDomain: status.senderDomain,
+        };
+      } else if (!status.senderDomain || status.domainWarning) {
+        report = {
+          resendKeyConfigured: true,
+          resendConnected: true,
+          resendError: status.domainWarning || 'EMAIL_FROM is not configured with a custom domain.',
+          domainVerified: false,
+          domainState: 'not_added',
+          domainStatusRaw: null,
+          senderDomain: status.senderDomain,
+        };
+      } else {
+        const matched = domains.find(
+          (d) => String(d.name || '').trim().toLowerCase() === status.senderDomain
+        );
+        if (!matched) {
+          report = {
+            resendKeyConfigured: true,
+            resendConnected: true,
+            resendError: `Domain "${status.senderDomain}" was not found in your Resend account.`,
+            domainVerified: false,
+            domainState: 'not_added',
+            domainStatusRaw: null,
+            senderDomain: status.senderDomain,
+          };
+        } else {
+          const domStatus = String(matched.status || '').toLowerCase();
+          const verified = domStatus === 'verified';
+          report = {
+            resendKeyConfigured: true,
+            resendConnected: true,
+            resendError: verified
+              ? null
+              : `Domain "${status.senderDomain}" has status "${domStatus}" in Resend. Complete DNS verification in Resend.`,
+            domainVerified: verified,
+            domainState: verified ? 'verified' : 'pending',
+            domainStatusRaw: domStatus,
+            senderDomain: status.senderDomain,
+          };
+        }
+      }
+    }
+  } catch (err: any) {
+    report = {
+      resendKeyConfigured: true,
+      resendConnected: false,
+      resendError: err?.message || 'Unable to reach Resend API.',
+      domainVerified: false,
+      domainState: 'network_error',
+      domainStatusRaw: null,
+      senderDomain: status.senderDomain,
+    };
+  }
+
+  cachedResendHealth = {
+    cacheKey,
+    expiresAt: Date.now() + 45000,
+    report,
+  };
+  return report;
 }
 
 function escapeHtml(value: string): string {
@@ -216,8 +438,11 @@ function sanitizeCarrierName(raw?: string | null): string {
 }
 
 function buildAppBaseUrl(): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
-  return configured || 'https://auggietech.vercel.app';
+  const configured = cleanEmailEnv('APP_URL').replace(/\/+$/, '');
+  if (/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(configured)) {
+    return configured;
+  }
+  return 'https://auggietech.vercel.app';
 }
 
 function hasMilestoneTimestamp(order: OrderRecord, eventType: OrderLifecycleEvent): boolean {
@@ -959,12 +1184,12 @@ export async function sendAdminAlertEmail(params: {
     };
   }
 
-  const verifiedOwnerEmail = extractSenderEmail(cleanEmailEnv('RESEND_TEST_EMAIL'));
-  if (!verifiedOwnerEmail || !isValidEmailAddress(verifiedOwnerEmail)) {
+  const verifiedOwnerEmail = getAdminAlertEmail();
+  if (!verifiedOwnerEmail) {
     return {
       sent: false,
       provider: status.provider,
-      error: 'RESEND_TEST_EMAIL is not configured.',
+      error: 'RESEND_TEST_EMAIL is not configured with a valid email address.',
     };
   }
 
@@ -1036,13 +1261,13 @@ export async function sendResendTestEmail(): Promise<{
     };
   }
 
-  const verifiedOwnerEmail = extractSenderEmail(cleanEmailEnv('RESEND_TEST_EMAIL'));
-  if (!verifiedOwnerEmail || !isValidEmailAddress(verifiedOwnerEmail)) {
+  const verifiedOwnerEmail = getAdminAlertEmail();
+  if (!verifiedOwnerEmail) {
     return {
       sent: false,
       provider: status.provider,
       error:
-        'RESEND_TEST_EMAIL is not configured. Set RESEND_TEST_EMAIL to your verified Resend account email address.',
+        'Neither ADMIN_ALERT_EMAIL nor RESEND_TEST_EMAIL is configured with a valid email address.',
     };
   }
 

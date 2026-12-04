@@ -44,6 +44,9 @@ import {
   sendResendTestEmail,
   getEmailProviderStatus,
   getSupportEmail,
+  isSupportEmailExplicitlyConfigured,
+  getAdminAlertEmail,
+  verifyResendConnectionAndDomain,
   buildTrackingUrl,
   OrderLifecycleEvent,
 } from './emailService.js';
@@ -58,6 +61,37 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 const inFlightFinalizations = new Map<string, Promise<any>>();
 const inFlightCjDispatches = new Map<string, Promise<any>>();
 const inFlightCjPayments = new Map<string, Promise<any>>();
+
+const rateLimitBuckets = new Map<string, number[]>();
+
+function checkRateLimit(
+  req: Request,
+  bucket: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = fwd || req.ip || req.socket?.remoteAddress || 'unknown';
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const recent = (rateLimitBuckets.get(key) || []).filter((ts) => ts > cutoff);
+
+  if (recent.length >= maxRequests) {
+    const oldest = recent[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    rateLimitBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  rateLimitBuckets.set(key, recent);
+  if (rateLimitBuckets.size > 5000) {
+    const firstKey = rateLimitBuckets.keys().next().value;
+    if (firstKey) rateLimitBuckets.delete(firstKey);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 function calculateSupplierTotalUsd(order: OrderRecord): number {
   const unitUsd = Number(order.supplier_cost_usd || 15.77);
@@ -221,7 +255,7 @@ async function buildAuthoritativeOrderDraft(
   currency?: SupportedCurrency;
 }> {
   const customerName = String(body.customerName || '').trim();
-  const email = String(body.email || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
   const phone = String(body.phone || '').trim();
   const address = String(body.address || '').trim();
   const city = String(body.city || '').trim();
@@ -282,7 +316,7 @@ async function buildAuthoritativeOrderDraft(
     resolvedVariant?.supplierPriceUsd && resolvedVariant.supplierPriceUsd > 0
       ? Number(resolvedVariant.supplierPriceUsd.toFixed(2))
       : 15.77;
-  const quantity = Math.max(1, Math.min(99, Number(body.quantity) || 1));
+  const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity)) || 1));
 
   let internalLogisticName = 'CJ Packet Ordinary';
   let supplierShippingCostUsd = 0;
@@ -1219,8 +1253,19 @@ async function executeFinalizeVerifiedPaystackOrder(
 export function createApiApp(): Express {
   const app = express();
 
-  // Preserve pre-parsed bodies in serverless runtimes (e.g., Vercel) before express.raw/json middleware runs
-  app.use((req: Request, _res: Response, next: NextFunction) => {
+  // Baseline API security & cache-control headers (preserving iframe embedding compatibility)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (
+      req.path.startsWith('/api/admin') ||
+      req.path.startsWith('/api/payments') ||
+      req.path.startsWith('/api/orders') ||
+      req.path.startsWith('/api/webhooks')
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     if (req.body !== undefined && req.readableEnded) {
       (req as any)._body = true;
     }
@@ -1615,6 +1660,7 @@ export function createApiApp(): Express {
       if (existingOrder && existingOrder.payment_status === 'paid') {
         return res.json({
           alreadyPaid: true,
+          emailConfirmationSent: Boolean(existingOrder.notified_order_confirmed_at),
           orderRef: existingOrder.order_ref,
           currency: existingOrder.currency,
           totalAmount: existingOrder.total_amount,
@@ -1865,6 +1911,14 @@ export function createApiApp(): Express {
 
   app.post('/api/orders/track', async (req: Request, res: Response) => {
     try {
+      const limit = checkRateLimit(req, 'orders-track', 40, 5 * 60 * 1000);
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSec));
+        return res.status(429).json({
+          error: 'Too many order lookup requests. Please wait a moment and try again.',
+        });
+      }
+
       const orderRef = String(req.body?.orderRef || '').trim().toUpperCase();
       const email = String(req.body?.email || '').trim().toLowerCase();
 
@@ -2085,6 +2139,13 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/admin/auth/claim', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'admin-auth', 15, 5 * 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many authentication attempts. Please wait a few minutes and try again.',
+      });
+    }
     const password = String(req.body?.password || '');
     const result = await claimInitialAdminPassword(password);
     if (!result.ok) {
@@ -2095,6 +2156,13 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/admin/auth/login', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'admin-auth', 15, 5 * 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many authentication attempts. Please wait a few minutes and try again.',
+      });
+    }
     const password = String(req.body?.password || '');
     const valid = await verifyAdminPassword(password);
     if (!valid) {
@@ -2104,16 +2172,19 @@ export function createApiApp(): Express {
     return res.json({ token: session.token, expiresAt: session.expiresAt });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, async (_req: Request, res: Response) => {
+  app.get('/api/admin/dashboard', requireAdmin, async (req: Request, res: Response) => {
     try {
       const pricing = await getPricingConfig();
       let cjProduct = null;
       let cjNigeriaFreight: any[] = [];
       let cjIntlFreight: any[] = [];
+      let cjAuthenticated = false;
+      let cjAuthError: string | null = null;
 
       if (cjClient.hasApiKey()) {
         try {
           cjProduct = await cjClient.getProductDetails(TARGET_CJ_PRODUCT_SKU);
+          cjAuthenticated = true;
           const defaultVid = cjProduct?.variants?.[0]?.vid;
           if (defaultVid) {
             [cjNigeriaFreight, cjIntlFreight] = await Promise.all([
@@ -2121,35 +2192,68 @@ export function createApiApp(): Express {
               cjClient.calculateFreight({ endCountryCode: 'US', vid: defaultVid, quantity: 1 }).catch(() => []),
             ]);
           }
-        } catch (err) {
+        } catch (err: any) {
+          cjAuthError = err?.message || 'Unable to authenticate with CJdropshipping API.';
           console.warn('[Admin Dashboard] CJ sync notice:', err);
         }
       }
 
-      const [orders, notifications, adminNotifications, paymentTransactions, supabaseHealth] =
-        await Promise.all([
-          listOrdersAdmin(),
-          listNotificationsAdmin(),
-          listAdminNotifications(),
-          listPaymentTransactionsAdmin(),
-          checkSupabaseHealth(),
-        ]);
-
       const emailStatus = getEmailProviderStatus();
+      const forceEmailRefresh = req.query.refresh === '1';
+
+      const [
+        orders,
+        notifications,
+        adminNotifications,
+        paymentTransactions,
+        supabaseHealth,
+        resendHealth,
+      ] = await Promise.all([
+        listOrdersAdmin(),
+        listNotificationsAdmin(),
+        listAdminNotifications(),
+        listPaymentTransactionsAdmin(),
+        checkSupabaseHealth(),
+        emailStatus.provider === 'resend'
+          ? verifyResendConnectionAndDomain(forceEmailRefresh)
+          : Promise.resolve(null),
+      ]);
+
       const orderStats = computeOrderKpiStats(orders, paymentTransactions);
       const unreadAdminAlertsCount = adminNotifications.filter((n) => !n.is_read).length;
 
       let cjBalance: { amount?: number; currency?: string } | null = null;
+      let cjBalanceError: string | null = null;
       if (cjClient.hasApiKey()) {
         try {
           const bal = await cjClient.getBalance();
           if (bal.success) {
             cjBalance = { amount: bal.amount, currency: bal.currency };
+            cjAuthenticated = true;
+            cjAuthError = null;
+          } else if (bal.error) {
+            cjBalanceError = bal.error;
           }
-        } catch (err) {
+        } catch (err: any) {
+          cjBalanceError = err?.message || 'Unable to retrieve CJ Wallet balance.';
           console.warn('[Admin Dashboard] CJ balance query notice:', err);
         }
       }
+
+      const emailReadyForCustomers =
+        emailStatus.provider === 'resend'
+          ? Boolean(
+              emailStatus.readyForCustomers &&
+                resendHealth?.resendConnected &&
+                resendHealth?.domainVerified
+            )
+          : emailStatus.readyForCustomers;
+
+      const combinedEmailDomainWarning =
+        emailStatus.domainWarning ||
+        (resendHealth && !resendHealth.domainVerified ? resendHealth.resendError : null);
+
+      const adminAlertEmail = getAdminAlertEmail();
 
       return res.json({
         pricing,
@@ -2165,6 +2269,9 @@ export function createApiApp(): Express {
         unreadAdminAlertsCount,
         integrations: {
           cjConfigured: cjClient.hasApiKey(),
+          cjAuthenticated: cjClient.hasApiKey() ? cjAuthenticated : false,
+          cjAuthError,
+          cjBalanceError,
           cjPayType: Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3,
           supabaseAdminConfigured: supabaseHealth.configured,
           supabaseSchemaReady: supabaseHealth.schemaReady,
@@ -2176,10 +2283,19 @@ export function createApiApp(): Express {
           emailProvider: emailStatus.provider,
           emailFromAddress: emailStatus.fromAddress,
           emailTestingMode: emailStatus.testingMode,
-          emailReadyForCustomers: emailStatus.readyForCustomers,
-          emailDomainWarning: emailStatus.domainWarning,
-          emailTestRecipientConfigured: Boolean((process.env.RESEND_TEST_EMAIL || '').trim()),
+          emailReadyForCustomers,
+          emailDomainWarning: combinedEmailDomainWarning,
+          resendKeyConfigured: resendHealth?.resendKeyConfigured ?? false,
+          resendConnected: resendHealth?.resendConnected ?? null,
+          resendError: resendHealth?.resendError ?? null,
+          resendDomainVerified: resendHealth?.domainVerified ?? false,
+          resendDomainState: resendHealth?.domainState ?? 'unconfigured',
+          resendDomainStatusRaw: resendHealth?.domainStatusRaw ?? null,
+          resendSenderDomain: resendHealth?.senderDomain ?? emailStatus.senderDomain ?? null,
+          supportEmailConfigured: isSupportEmailExplicitlyConfigured(),
           supportEmail: getSupportEmail(),
+          emailTestRecipientConfigured: Boolean(adminAlertEmail),
+          emailTestRecipient: adminAlertEmail,
           paystackConfigured: paystackClient.isConfigured(),
           paystackMode: paystackClient.getMode(),
         },
@@ -2399,13 +2515,18 @@ export function createApiApp(): Express {
           ? req.body.problemReason.trim()
           : undefined;
 
+      const safeRawTrackingUrl =
+        rawTrackingUrl && /^https:\/\//i.test(rawTrackingUrl) ? rawTrackingUrl : undefined;
       const effectiveTracking =
         rawTracking !== undefined ? rawTracking || null : existing.tracking_number || null;
       const effectiveCourier =
         rawCourier !== undefined ? rawCourier || null : existing.logistic_name || null;
       const effectiveTrackingUrl = effectiveTracking
-        ? buildTrackingUrl(effectiveTracking, rawTrackingUrl || existing.tracking_url)
-        : existing.tracking_url || null;
+        ? buildTrackingUrl(effectiveTracking, safeRawTrackingUrl || existing.tracking_url)
+        : safeRawTrackingUrl ||
+          (existing.tracking_url && /^https:\/\//i.test(existing.tracking_url)
+            ? existing.tracking_url
+            : null);
 
       // Save updated status to Supabase first so email failures can never lose/corrupt order changes
       const updated = await updateOrderRecord(orderRef, {

@@ -513,6 +513,38 @@ export async function checkSupabaseHealth(): Promise<{
     }
   }
 
+  if (!missingTables.includes('order_notifications')) {
+    const extendedNotifCols = [
+      'order_ref',
+      'event_type',
+      'recipient_email',
+      'provider',
+      'status',
+      'error_message',
+      'sent_at',
+    ];
+    try {
+      const { error: notifProbeErr } = await sb
+        .from('order_notifications')
+        .select(extendedNotifCols.join(','))
+        .limit(1);
+      if (notifProbeErr) {
+        for (const col of extendedNotifCols) {
+          try {
+            const { error } = await sb.from('order_notifications').select(col).limit(1);
+            if (error) {
+              pendingColumns.push(`order_notifications.${col}`);
+            }
+          } catch {
+            pendingColumns.push(`order_notifications.${col}`);
+          }
+        }
+      }
+    } catch {
+      pendingColumns.push('order_notifications.*');
+    }
+  }
+
   const issues: string[] = [];
   if (missingTables.length > 0) {
     issues.push(`Missing Supabase tables (${missingTables.join(', ')}).`);
@@ -716,6 +748,16 @@ function hydrateOrderRecord(raw: OrderRecord): OrderRecord {
           : 'not_dispatched'),
     cj_payment_error: raw.cj_payment_error ?? pricingMeta.cj_payment_error ?? null,
     cj_paid_at: raw.cj_paid_at ?? pricingMeta.cj_paid_at ?? null,
+    notified_order_confirmed_at:
+      raw.notified_order_confirmed_at ?? pricingMeta.notified_order_confirmed_at ?? null,
+    notified_processing_at:
+      raw.notified_processing_at ?? pricingMeta.notified_processing_at ?? null,
+    notified_shipped_at:
+      raw.notified_shipped_at ?? pricingMeta.notified_shipped_at ?? null,
+    notified_delivered_at:
+      raw.notified_delivered_at ?? pricingMeta.notified_delivered_at ?? null,
+    notified_problem_at:
+      raw.notified_problem_at ?? pricingMeta.notified_problem_at ?? null,
   };
 }
 
@@ -1152,6 +1194,11 @@ function attachOrderMetaToCjPayload(record: OrderRecord): Record<string, unknown
     cj_payment_status: record.cj_payment_status ?? 'not_dispatched',
     cj_payment_error: record.cj_payment_error ?? null,
     cj_paid_at: record.cj_paid_at ?? null,
+    notified_order_confirmed_at: record.notified_order_confirmed_at ?? null,
+    notified_processing_at: record.notified_processing_at ?? null,
+    notified_shipped_at: record.notified_shipped_at ?? null,
+    notified_delivered_at: record.notified_delivered_at ?? null,
+    notified_problem_at: record.notified_problem_at ?? null,
   };
   return base;
 }

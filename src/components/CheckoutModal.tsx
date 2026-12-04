@@ -341,7 +341,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setErrorMsg('');
     setStatusNotice('');
 
-    const fullPhoneNumber = `${selectedCountry.dialCode} ${phoneValue.trim()}`;
+    const trimmedPhone = phoneValue.trim();
+    const fullPhoneNumber = trimmedPhone.startsWith('+')
+      ? trimmedPhone
+      : `${selectedCountry.dialCode} ${trimmedPhone}`;
 
     try {
       const initResult = await safeFetchJson<any>('/api/payments/paystack/initialize', {
@@ -378,7 +381,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setConfirmedTotalNgn(initData.totalAmount ?? txTotal);
         setConfirmedCurrency((initData.currency || txCurrency) as SupportedCurrency);
         setConfirmedMode(initData.paymentMode === 'live' ? 'live' : 'test');
-        setEmailConfirmationSent(false);
+        setEmailConfirmationSent(Boolean(initData.emailConfirmationSent));
         setPaymentPhase('idle');
         setStep('success');
         return;
@@ -454,6 +457,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <img
                   src={productThumb}
                   alt={product.name}
+                  onError={(e) => {
+                    const fallback = '/src/assets/images/fd308_unfolded_trio_1796218535155.jpg';
+                    if (e.currentTarget.getAttribute('src') !== fallback) {
+                      e.currentTarget.src = fallback;
+                    }
+                  }}
                   className="w-16 h-16 object-cover rounded-xl bg-slate-950 border border-slate-800 shrink-0"
                 />
                 <div className="flex-1 min-w-0">

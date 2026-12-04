@@ -382,7 +382,9 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
                   </div>
                 </div>
 
-                {trackedOrder.trackingNumber && trackedOrder.trackingUrl && (
+                {trackedOrder.trackingNumber &&
+                  trackedOrder.trackingUrl &&
+                  /^https:\/\//i.test(trackedOrder.trackingUrl) && (
                   <a
                     href={trackedOrder.trackingUrl}
                     target="_blank"

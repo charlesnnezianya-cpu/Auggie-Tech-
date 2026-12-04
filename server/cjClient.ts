@@ -365,6 +365,9 @@ class CJTokenManager {
       if (expected.length === provided.length && crypto.timingSafeEqual(expected, provided)) {
         return { valid: true };
       }
+      if (!signHeader) {
+        return { valid: false, reason: 'Invalid CJ webhook secret header' };
+      }
     }
 
     const openId = this.getOpenId();
@@ -378,15 +381,18 @@ class CJTokenManager {
       return { valid: false, reason: 'Invalid CJ webhook signature' };
     }
 
-    if (customSecret && !signHeader && !customSecretHeader) {
-      return { valid: false, reason: 'Missing webhook authorization signature' };
-    }
-
     if (signHeader && !openId) {
       return { valid: false, reason: 'Cannot verify CJ signature before CJ openId is initialized' };
     }
 
-    return { valid: true };
+    if (customSecret && !customSecretHeader && !signHeader) {
+      return { valid: false, reason: 'Missing webhook authorization signature' };
+    }
+
+    return {
+      valid: false,
+      reason: 'Unauthorized webhook: valid CJ HMAC signature or CJ_WEBHOOK_SECRET header is required',
+    };
   }
 
   /**
@@ -404,6 +410,9 @@ class CJTokenManager {
       const provided = Buffer.from(customSecretHeader.trim(), 'utf8');
       if (expected.length === provided.length && crypto.timingSafeEqual(expected, provided)) {
         return { valid: true };
+      }
+      if (!signHeader) {
+        return { valid: false, reason: 'Invalid CJ webhook secret header' };
       }
     }
 
@@ -424,11 +433,14 @@ class CJTokenManager {
       return { valid: false, reason: 'Invalid CJ webhook signature' };
     }
 
-    if (customSecret && !signHeader && !customSecretHeader) {
+    if (customSecret && !customSecretHeader && !signHeader) {
       return { valid: false, reason: 'Missing webhook authorization signature' };
     }
 
-    return { valid: true };
+    return {
+      valid: false,
+      reason: 'Unauthorized webhook: valid CJ HMAC signature or CJ_WEBHOOK_SECRET header is required',
+    };
   }
 
   /**

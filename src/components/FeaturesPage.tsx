@@ -138,6 +138,12 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                       <img
                         src={variant.image}
                         alt={variant.variantKey}
+                        onError={(e) => {
+                          const fallback = '/src/assets/images/fd308_front_hardware_1796218535443.jpg';
+                          if (e.currentTarget.getAttribute('src') !== fallback) {
+                            e.currentTarget.src = fallback;
+                          }
+                        }}
                         className="w-12 h-12 rounded-xl object-cover border border-slate-800 shrink-0"
                       />
                     )}
@@ -241,6 +247,10 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                     src={imgUrl}
                     alt={`${cjProduct.name} View ${i + 1}`}
                     loading="lazy"
+                    onError={(e) => {
+                      const parent = e.currentTarget.parentElement;
+                      if (parent) parent.style.display = 'none';
+                    }}
                     className="w-full h-full object-contain rounded-xl"
                   />
                 </div>

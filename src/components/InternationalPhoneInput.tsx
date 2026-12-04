@@ -38,18 +38,24 @@ export const InternationalPhoneInput: React.FC<InternationalPhoneInputProps> = (
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const evaluatePhoneValidity = (rawVal: string, country: Country): boolean => {
+    const trimmed = (rawVal || '').trim();
+    if (!trimmed) return false;
+    const fullNumber = trimmed.startsWith('+') ? trimmed : `${country.dialCode}${trimmed}`;
+    return isValidPhoneNumber(fullNumber, country.code as any);
+  };
+
   const handleSelectCountry = (country: Country) => {
     setSelectedCountry(country);
     setIsOpen(false);
     setSearchQuery('');
-    const isValid = isValidPhoneNumber(value || '', country.code as any);
+    const isValid = evaluatePhoneValidity(value, country);
     onChange(value, country, isValid);
   };
 
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
-    const fullNumber = `${selectedCountry.dialCode}${val}`;
-    const isValid = isValidPhoneNumber(fullNumber, selectedCountry.code as any);
+    const isValid = evaluatePhoneValidity(val, selectedCountry);
     onChange(val, selectedCountry, isValid);
   };
 
