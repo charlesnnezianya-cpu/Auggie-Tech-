@@ -43,7 +43,9 @@ import {
   sendAdminAlertEmail,
   sendResendTestEmail,
   getEmailProviderStatus,
+  getSupportEmail,
   buildTrackingUrl,
+  OrderLifecycleEvent,
 } from './emailService.js';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -227,9 +229,6 @@ async function buildAuthoritativeOrderDraft(
   const country = String(body.country || '').trim();
   const countryCode = String(body.countryCode || 'NG').trim().toUpperCase();
   const postalCode = String(body.postalCode || '').trim();
-  const productName = String(
-    body.productName || 'FD-308 3-in-1 Magnetic Foldable Wireless Charger'
-  ).trim();
   const optionId = body.optionId ? String(body.optionId).trim() : null;
   const shippingOptionId = body.shippingOptionId ? String(body.shippingOptionId).trim() : null;
 
@@ -264,7 +263,16 @@ async function buildAuthoritativeOrderDraft(
       )
     : null;
   const cjProductId = resolvedWithProduct?.product?.pid || null;
+  const productName =
+    resolvedWithProduct?.product?.name?.trim() ||
+    '3-in-1 Magnetic Wireless Charging Station';
   const resolvedVariant = resolvedWithProduct?.variant || null;
+  const rawCatalogImg =
+    resolvedVariant?.image || resolvedWithProduct?.product?.images?.[0] || null;
+  const productImage =
+    rawCatalogImg && /^https:\/\//i.test(String(rawCatalogImg).trim())
+      ? String(rawCatalogImg).trim()
+      : null;
   const variantId = resolvedVariant?.vid || null;
   const variantSku = resolvedVariant?.sku || TARGET_CJ_PRODUCT_SKU;
   const variantName =
@@ -362,6 +370,7 @@ async function buildAuthoritativeOrderDraft(
     country_code: countryCode,
     postal_code: postalCode,
     product_name: productName,
+    product_image: productImage,
     cj_product_id: cjProductId,
     variant_id: variantId,
     variant_sku: variantSku,
@@ -931,6 +940,7 @@ async function executeFinalizeVerifiedPaystackOrder(
       verified: true,
       deduplicated: true,
       supabaseSynced: isSupabaseAdminConfigured(),
+      emailConfirmationSent: Boolean(existingPaidOrder.notified_order_confirmed_at),
       paymentStatus: 'paid',
       order: existingPaidOrder,
     };
@@ -971,6 +981,7 @@ async function executeFinalizeVerifiedPaystackOrder(
         verified: true,
         deduplicated: true,
         supabaseSynced: isSupabaseAdminConfigured(),
+        emailConfirmationSent: Boolean(existingByIdem.notified_order_confirmed_at),
         paymentStatus: 'paid',
         order: existingByIdem,
       };
@@ -2165,8 +2176,10 @@ export function createApiApp(): Express {
           emailProvider: emailStatus.provider,
           emailFromAddress: emailStatus.fromAddress,
           emailTestingMode: emailStatus.testingMode,
+          emailReadyForCustomers: emailStatus.readyForCustomers,
           emailDomainWarning: emailStatus.domainWarning,
           emailTestRecipientConfigured: Boolean((process.env.RESEND_TEST_EMAIL || '').trim()),
+          supportEmail: getSupportEmail(),
           paystackConfigured: paystackClient.isConfigured(),
           paystackMode: paystackClient.getMode(),
         },
@@ -2349,6 +2362,164 @@ export function createApiApp(): Express {
       return res.status(500).json({ error: err.message || 'Failed confirming payment' });
     }
   });
+
+  app.post('/api/admin/orders/:orderRef/status', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
+      const nextStatus = String(req.body?.status || '').trim().toLowerCase();
+      const allowedStatuses = ['confirmed', 'processing', 'shipped', 'delivered', 'cancelled'] as const;
+      if (!allowedStatuses.includes(nextStatus as any)) {
+        return res.status(400).json({
+          error: 'Status must be one of: confirmed, processing, shipped, delivered, cancelled.',
+        });
+      }
+
+      const existing = await getOrderByRef(orderRef);
+      if (!existing) {
+        return res.status(404).json({ error: 'Order not found.' });
+      }
+
+      if (
+        (nextStatus === 'processing' || nextStatus === 'shipped' || nextStatus === 'delivered') &&
+        existing.payment_status !== 'paid'
+      ) {
+        return res.status(400).json({
+          error: 'Order payment must be verified (paid) before updating status to Processing, Shipped, or Delivered.',
+        });
+      }
+
+      const rawTracking =
+        typeof req.body?.trackingNumber === 'string' ? req.body.trackingNumber.trim() : undefined;
+      const rawCourier =
+        typeof req.body?.courierName === 'string' ? req.body.courierName.trim() : undefined;
+      const rawTrackingUrl =
+        typeof req.body?.trackingUrl === 'string' ? req.body.trackingUrl.trim() : undefined;
+      const problemReason =
+        typeof req.body?.problemReason === 'string' && req.body.problemReason.trim()
+          ? req.body.problemReason.trim()
+          : undefined;
+
+      const effectiveTracking =
+        rawTracking !== undefined ? rawTracking || null : existing.tracking_number || null;
+      const effectiveCourier =
+        rawCourier !== undefined ? rawCourier || null : existing.logistic_name || null;
+      const effectiveTrackingUrl = effectiveTracking
+        ? buildTrackingUrl(effectiveTracking, rawTrackingUrl || existing.tracking_url)
+        : existing.tracking_url || null;
+
+      // Save updated status to Supabase first so email failures can never lose/corrupt order changes
+      const updated = await updateOrderRecord(orderRef, {
+        status: nextStatus,
+        tracking_number: effectiveTracking,
+        logistic_name: effectiveCourier,
+        tracking_url: effectiveTrackingUrl,
+      });
+
+      if (!updated) {
+        return res.status(500).json({ error: 'Failed updating order status in database.' });
+      }
+
+      let emailEvent: OrderLifecycleEvent | null = null;
+      if (nextStatus === 'confirmed') emailEvent = 'order_confirmed';
+      else if (nextStatus === 'processing') emailEvent = 'order_processing';
+      else if (nextStatus === 'shipped') emailEvent = 'order_shipped';
+      else if (nextStatus === 'delivered') emailEvent = 'order_delivered';
+      else if (nextStatus === 'cancelled') emailEvent = 'order_problem';
+
+      if (nextStatus === 'shipped') {
+        await createAdminNotification({
+          notificationKey: `order_shipped:${updated.order_ref}:${updated.tracking_number || 'manual'}`,
+          eventType: 'order_shipped',
+          severity: 'info',
+          orderRef: updated.order_ref,
+          title: `Order Marked Shipped (${updated.order_ref})`,
+          message: updated.tracking_number
+            ? `Shipped via ${updated.logistic_name || 'Courier'} — Tracking: ${updated.tracking_number}`
+            : `Order marked Shipped by administrator.`,
+        });
+      } else if (nextStatus === 'delivered') {
+        await createAdminNotification({
+          notificationKey: `order_delivered:${updated.order_ref}`,
+          eventType: 'order_delivered',
+          severity: 'success',
+          orderRef: updated.order_ref,
+          title: `Order Marked Delivered (${updated.order_ref})`,
+          message: `Order delivered for ${updated.customer_name}.`,
+        });
+      }
+
+      let emailResult: any = null;
+      if (emailEvent) {
+        try {
+          emailResult = await sendOrderLifecycleEmail(updated, emailEvent, { problemReason });
+        } catch (emailErr: any) {
+          emailResult = {
+            sent: false,
+            deduplicated: false,
+            provider: getEmailProviderStatus().provider,
+            status: 'failed',
+            error: emailErr?.message || 'Unexpected email dispatch error.',
+          };
+        }
+      }
+
+      const refreshedOrder = (await getOrderByRef(orderRef)) || updated;
+      return res.json({
+        success: true,
+        order: refreshedOrder,
+        emailEvent,
+        emailResult,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed updating order status.' });
+    }
+  });
+
+  app.post(
+    '/api/admin/orders/:orderRef/notifications/retry',
+    requireAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
+        const eventType = String(req.body?.eventType || '').trim() as OrderLifecycleEvent;
+        const allowedEvents: OrderLifecycleEvent[] = [
+          'order_confirmed',
+          'order_processing',
+          'order_shipped',
+          'order_delivered',
+          'order_problem',
+        ];
+        if (!allowedEvents.includes(eventType)) {
+          return res.status(400).json({
+            error:
+              'eventType must be one of: order_confirmed, order_processing, order_shipped, order_delivered, order_problem.',
+          });
+        }
+
+        const order = await getOrderByRef(orderRef);
+        if (!order) {
+          return res.status(404).json({ error: 'Order not found.' });
+        }
+
+        const problemReason =
+          typeof req.body?.problemReason === 'string' && req.body.problemReason.trim()
+            ? req.body.problemReason.trim()
+            : undefined;
+
+        const emailResult = await sendOrderLifecycleEmail(order, eventType, { problemReason });
+        const refreshedOrder = (await getOrderByRef(orderRef)) || order;
+
+        return res.json({
+          success: true,
+          order: refreshedOrder,
+          eventType,
+          emailResult,
+        });
+      } catch (err: any) {
+        return res.status(500).json({ error: err?.message || 'Failed retrying customer email.' });
+      }
+    }
+  );
 
   app.post('/api/admin/orders/:orderRef/dispatch-cj', requireAdmin, async (req: Request, res: Response) => {
     try {

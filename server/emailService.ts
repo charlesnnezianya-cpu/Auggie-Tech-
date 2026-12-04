@@ -2,17 +2,42 @@ import nodemailer from 'nodemailer';
 import {
   OrderRecord,
   NotificationLogRecord,
+  getOrderByRef,
   hasNotificationBeenSent,
   recordNotificationLog,
   updateOrderRecord,
 } from './store.js';
 
 /**
- * Server-Side Customer Notification Service
+ * Server-Side Customer & Admin Notification Service
  *
- * Supports Resend HTTPS API (RESEND_API_KEY) and SMTP via Nodemailer (SMTP_HOST, SMTP_USER, SMTP_PASS).
- * Prevents duplicate emails using the order_notifications ledger.
+ * Supports Resend HTTPS API (RESEND_API_KEY) and SMTP fallback via Nodemailer.
+ * Prevents duplicate customer emails using per-(order_ref, event_type) in-flight locks,
+ * the Supabase `order_notifications` ledger, and order milestone timestamps.
  */
+
+export type OrderLifecycleEvent = NotificationLogRecord['event_type'];
+
+const inFlightOrderEmails = new Map<
+  string,
+  Promise<{
+    sent: boolean;
+    deduplicated: boolean;
+    skippedNotConfigured?: boolean;
+    dryRun?: boolean;
+    provider: string;
+    status?: NotificationLogRecord['status'];
+    error?: string;
+  }>
+>();
+
+function cleanEmailEnv(name: string): string {
+  return (process.env[name] || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
 
 export function isTestingSenderAddress(fromAddress: string): boolean {
   return /@resend\.dev\b/i.test(fromAddress);
@@ -27,14 +52,31 @@ function isValidEmailAddress(email: string): boolean {
   return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email.trim());
 }
 
+export function getSupportEmail(): string | null {
+  const explicitRaw = cleanEmailEnv('SUPPORT_EMAIL');
+  const explicitEmail = extractSenderEmail(explicitRaw);
+  if (explicitEmail && isValidEmailAddress(explicitEmail)) {
+    return explicitEmail;
+  }
+  const status = getEmailProviderStatus();
+  if (status.configured && !status.testingMode && !status.domainWarning) {
+    const sender = extractSenderEmail(status.fromAddress);
+    if (sender && isValidEmailAddress(sender)) {
+      return sender;
+    }
+  }
+  return null;
+}
+
 export function getEmailProviderStatus(): {
   configured: boolean;
   provider: 'resend' | 'smtp' | 'none';
   fromAddress: string;
   testingMode: boolean;
+  readyForCustomers: boolean;
   domainWarning: string | null;
 } {
-  const fromAddress = (process.env.EMAIL_FROM || '').trim().replace(/^["']|["']$/g, '');
+  const fromAddress = cleanEmailEnv('EMAIL_FROM');
   const senderEmail = extractSenderEmail(fromAddress);
   const validSender = Boolean(senderEmail && isValidEmailAddress(senderEmail));
   const freeEmailDomain = /@(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|icloud\.com)\b/i.test(
@@ -43,32 +85,37 @@ export function getEmailProviderStatus(): {
   const vercelAppDomain = /\.vercel\.app$/i.test(senderEmail);
   const testingMode = Boolean(senderEmail && isTestingSenderAddress(senderEmail));
 
-  if (process.env.RESEND_API_KEY?.trim()) {
+  if (cleanEmailEnv('RESEND_API_KEY')) {
     if (!fromAddress || !validSender) {
       return {
         configured: false,
         provider: 'resend',
         fromAddress,
         testingMode: false,
+        readyForCustomers: false,
         domainWarning: !fromAddress
           ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
           : 'EMAIL_FROM is malformed. Use "onboarding@resend.dev" for testing or "Auggie Tech <orders@yourdomain.com>" once verified.',
       };
     }
+    const domainWarning = testingMode
+      ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused until EMAIL_FROM uses a verified custom domain; admin alerts deliver only to RESEND_TEST_EMAIL.'
+      : vercelAppDomain
+        ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified as a Resend sending domain. Use onboarding@resend.dev for testing or a custom domain you own.'
+        : freeEmailDomain
+          ? 'EMAIL_FROM uses a free webmail domain. Resend requires a verified custom domain (or onboarding@resend.dev for test delivery to your account email).'
+          : null;
+
     return {
       configured: true,
       provider: 'resend',
       fromAddress,
       testingMode,
-      domainWarning: testingMode
-        ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused; test & admin alerts deliver only to your verified Resend account email.'
-        : vercelAppDomain
-          ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified as a Resend sending domain. Use onboarding@resend.dev for testing or a custom domain you own.'
-          : freeEmailDomain
-            ? 'EMAIL_FROM uses a free webmail domain. Resend requires a verified custom domain (or onboarding@resend.dev for test delivery to your account email).'
-            : null,
+      readyForCustomers: !testingMode && !domainWarning,
+      domainWarning,
     };
   }
+
   if (process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
     if (!fromAddress || !validSender) {
       return {
@@ -76,32 +123,44 @@ export function getEmailProviderStatus(): {
         provider: 'smtp',
         fromAddress,
         testingMode: false,
+        readyForCustomers: false,
         domainWarning: !fromAddress
           ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
           : 'EMAIL_FROM is malformed. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
       };
     }
     const isResendSmtp = /resend\.com/i.test(process.env.SMTP_HOST);
+    const smtpTesting = isResendSmtp && testingMode;
+    const domainWarning = smtpTesting
+      ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused.'
+      : isResendSmtp && vercelAppDomain
+        ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified in Resend. Use onboarding@resend.dev or a verified custom domain.'
+        : isResendSmtp && freeEmailDomain
+          ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
+          : null;
+
     return {
       configured: true,
       provider: 'smtp',
       fromAddress,
-      testingMode: isResendSmtp && testingMode,
-      domainWarning:
-        isResendSmtp && testingMode
-          ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused.'
-          : isResendSmtp && vercelAppDomain
-            ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified in Resend. Use onboarding@resend.dev or a verified custom domain.'
-            : isResendSmtp && freeEmailDomain
-              ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
-              : null,
+      testingMode: smtpTesting,
+      readyForCustomers: !smtpTesting && !domainWarning,
+      domainWarning,
     };
   }
-  return { configured: false, provider: 'none', fromAddress, testingMode: false, domainWarning: null };
+
+  return {
+    configured: false,
+    provider: 'none',
+    fromAddress,
+    testingMode: false,
+    readyForCustomers: false,
+    domainWarning: null,
+  };
 }
 
 function escapeHtml(value: string): string {
-  return value
+  return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -119,9 +178,24 @@ function formatMoney(amount: number, currency: string): string {
   };
   const sym = symbols[currency] || `${currency} `;
   return `${sym}${Number(amount || 0).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
+    minimumFractionDigits: currency === 'NGN' ? 0 : 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function formatOrderDate(iso?: string | null): string {
+  if (!iso) return new Date().toUTCString();
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'UTC',
+    timeZoneName: 'short',
+  });
 }
 
 export function buildTrackingUrl(trackingNumber?: string | null, existingUrl?: string | null): string {
@@ -130,12 +204,38 @@ export function buildTrackingUrl(trackingNumber?: string | null, existingUrl?: s
   return `https://t.17track.net/en#nums=${encodeURIComponent(trackingNumber.trim())}`;
 }
 
+function sanitizeCarrierName(raw?: string | null): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  return val
+    .replace(/cjp\w*\s*postal/i, 'International Tracked Postal')
+    .replace(/cjp\w*\s*liquid/i, 'Standard Tracked Express')
+    .replace(/cj\s*packet|cjpacket/gi, 'Express Tracked')
+    .replace(/\bcj(?:dropshipping)?\b/gi, 'Express')
+    .trim();
+}
+
+function buildAppBaseUrl(): string {
+  const configured = (process.env.APP_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  return configured || 'https://auggietech.vercel.app';
+}
+
+function hasMilestoneTimestamp(order: OrderRecord, eventType: OrderLifecycleEvent): boolean {
+  if (eventType === 'order_confirmed') return Boolean(order.notified_order_confirmed_at);
+  if (eventType === 'order_processing') return Boolean(order.notified_processing_at);
+  if (eventType === 'order_shipped') return Boolean(order.notified_shipped_at);
+  if (eventType === 'order_delivered') return Boolean(order.notified_delivered_at);
+  if (eventType === 'order_problem') return Boolean(order.notified_problem_at);
+  return false;
+}
+
 async function sendEmailRaw(params: {
   to: string;
   subject: string;
   html: string;
   text: string;
-}): Promise<{ ok: boolean; provider: string; skippedNotConfigured?: boolean; error?: string }> {
+  replyTo?: string | null;
+}): Promise<{ ok: boolean; provider: string; messageId?: string; skippedNotConfigured?: boolean; error?: string }> {
   const status = getEmailProviderStatus();
 
   if (!status.configured) {
@@ -151,27 +251,50 @@ async function sendEmailRaw(params: {
 
   if (status.provider === 'resend') {
     try {
+      const payload: Record<string, unknown> = {
+        from: status.fromAddress,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+      };
+      if (params.replyTo && isValidEmailAddress(params.replyTo)) {
+        payload.reply_to = params.replyTo;
+      }
+
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`,
+          Authorization: `Bearer ${cleanEmailEnv('RESEND_API_KEY')}`,
         },
-        body: JSON.stringify({
-          from: status.fromAddress,
-          to: [params.to],
-          subject: params.subject,
-          html: params.html,
-          text: params.text,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(10000),
       });
 
-      if (!res.ok) {
-        const errBody = await res.text().catch(() => '');
-        return { ok: false, provider: 'resend', error: `Resend HTTP ${res.status}: ${errBody}` };
+      const rawText = await res.text().catch(() => '');
+      let parsed: { id?: string; message?: string; error?: string } | null = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        parsed = null;
       }
-      return { ok: true, provider: 'resend' };
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          provider: 'resend',
+          error: `Resend HTTP ${res.status}: ${parsed?.message || rawText || 'Delivery rejected'}`,
+        };
+      }
+      if (!parsed?.id) {
+        return {
+          ok: false,
+          provider: 'resend',
+          error: 'Resend did not return a delivery message ID.',
+        };
+      }
+      return { ok: true, provider: 'resend', messageId: String(parsed.id) };
     } catch (err: any) {
       return {
         ok: false,
@@ -181,7 +304,6 @@ async function sendEmailRaw(params: {
     }
   }
 
-  // SMTP transport via Nodemailer
   try {
     const port = Number(process.env.SMTP_PORT) || 587;
     const transporter = nodemailer.createTransport({
@@ -197,6 +319,7 @@ async function sendEmailRaw(params: {
     await transporter.sendMail({
       from: status.fromAddress,
       to: params.to,
+      replyTo: params.replyTo || undefined,
       subject: params.subject,
       html: params.html,
       text: params.text,
@@ -212,14 +335,390 @@ async function sendEmailRaw(params: {
   }
 }
 
-function buildAppBaseUrl(): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
-  return configured || 'https://auggietech.vercel.app';
+function renderProgressSteps(activeIndex: number, isProblem: boolean): string {
+  if (isProblem) {
+    return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0 22px 0;background:#1e1b2e;border:1px solid #f59e0b;border-radius:10px;">
+        <tr>
+          <td style="padding:12px 16px;font-size:12px;font-weight:700;color:#fcd34d;text-align:center;">
+            Fulfillment Team Reviewing Order Status
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  const steps = ['Confirmed', 'Processing', 'Shipped', 'Delivered'];
+  const cells = steps
+    .map((label, idx) => {
+      const done = idx <= activeIndex;
+      const bg = done ? '#06b6d4' : '#1e293b';
+      const textColor = done ? '#22d3ee' : '#64748b';
+      return `
+        <td width="25%" align="center" valign="top" style="padding:0 4px;">
+          <div style="height:4px;border-radius:999px;background:${bg};margin-bottom:7px;"></div>
+          <span style="font-size:11px;font-weight:${done ? '700' : '500'};color:${textColor};letter-spacing:0.02em;">${label}</span>
+        </td>`;
+    })
+    .join('');
+
+  return `
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0 22px 0;">
+      <tr>${cells}</tr>
+    </table>`;
+}
+
+export function buildCustomerOrderEmailContent(
+  order: OrderRecord,
+  eventType: OrderLifecycleEvent,
+  options?: { problemReason?: string }
+): { subject: string; html: string; text: string } {
+  const safeName = escapeHtml(order.customer_name);
+  const safeRef = escapeHtml(order.order_ref);
+  const safeProduct = escapeHtml(order.product_name);
+  const safeVariant = escapeHtml(order.variant_name || 'Standard Edition');
+  const qty = Math.max(1, Number(order.quantity) || 1);
+  const hasProductImg = Boolean(
+    order.product_image && /^https:\/\//i.test(String(order.product_image).trim())
+  );
+  const safeProductImage = hasProductImg ? escapeHtml(String(order.product_image).trim()) : '';
+
+  const currency = order.currency || 'NGN';
+  const unitUsdStr =
+    typeof order.usd_display_price === 'number' && order.usd_display_price > 0
+      ? `${formatMoney(order.usd_display_price, 'USD')} USD`
+      : null;
+  const unitPaidStr = formatMoney(order.unit_price, currency);
+  const productPriceDisplay = unitUsdStr
+    ? `${unitUsdStr} (${unitPaidStr} ${currency})`
+    : `${unitPaidStr} ${currency}`;
+
+  const shippingAmount = Number(order.shipping_cost || 0);
+  const shippingDisplay =
+    shippingAmount > 0 ? `${formatMoney(shippingAmount, currency)} ${currency}` : 'Complimentary';
+
+  const totalPaidDisplay = `${formatMoney(order.total_amount, currency)} ${currency}`;
+  const orderDateDisplay = formatOrderDate(order.paid_at || order.created_at);
+  const paymentStatusDisplay =
+    order.payment_status === 'paid'
+      ? `Paid (${order.payment_provider === 'paystack' ? 'Verified via Paystack' : 'Verified'})`
+      : 'Pending Verification';
+
+  const addressParts = [
+    order.address,
+    [order.city, order.state, order.postal_code].filter(Boolean).join(', '),
+    order.country,
+  ].filter(Boolean);
+  const formattedAddressHtml = addressParts.map((line) => escapeHtml(line)).join('<br/>');
+  const formattedAddressText = addressParts.join(', ');
+
+  const rawTracking = order.tracking_number ? String(order.tracking_number).trim() : '';
+  const trackingNum = rawTracking ? escapeHtml(rawTracking) : '';
+  const trackingLink = rawTracking ? buildTrackingUrl(rawTracking, order.tracking_url) : '';
+  const carrierRaw = sanitizeCarrierName(order.logistic_name || order.shipping_method);
+  const carrierName = carrierRaw ? escapeHtml(carrierRaw) : '';
+
+  const appBase = buildAppBaseUrl();
+  const trackOrderPortalLink = `${appBase}/?track=${encodeURIComponent(order.order_ref)}`;
+  const supportEmail = getSupportEmail();
+
+  let badgeText = 'ORDER CONFIRMED';
+  let badgeBg = '#064e3b';
+  let badgeColor = '#6ee7b7';
+  let badgeBorder = '#10b981';
+  let subject = `Order Confirmed (${order.order_ref}) — Auggie Tech`;
+  let preheader = `Payment verified for order ${order.order_ref}.`;
+  let heading = 'Payment Confirmed — Order Received';
+  let bodyLine = `Hi ${safeName}, thank you for shopping with Auggie Tech. Your payment of <strong>${escapeHtml(
+    totalPaidDisplay
+  )}</strong> has been verified and your order is now queued for fulfillment.`;
+  let ctaLabel = 'Track Your Order';
+  let ctaHref = trackOrderPortalLink;
+  let stepIndex = 0;
+
+  if (eventType === 'order_processing') {
+    badgeText = 'ORDER PROCESSING';
+    badgeBg = '#0c4a6e';
+    badgeColor = '#7dd3fc';
+    badgeBorder = '#0ea5e9';
+    subject = `Order Processing (${order.order_ref}) — Auggie Tech`;
+    preheader = `Your Auggie Tech order ${order.order_ref} is being prepared for dispatch.`;
+    heading = 'Your Order Is Being Prepared';
+    bodyLine = `Hi ${safeName}, your order <strong>${safeRef}</strong> is now in fulfillment processing. Our team is inspecting and packaging your items for shipment.`;
+    ctaLabel = 'View Order Status';
+    ctaHref = trackOrderPortalLink;
+    stepIndex = 1;
+  } else if (eventType === 'order_shipped') {
+    badgeText = 'ORDER SHIPPED';
+    badgeBg = '#083344';
+    badgeColor = '#67e8f9';
+    badgeBorder = '#06b6d4';
+    subject = `Your Auggie Tech Order Has Shipped (${order.order_ref})`;
+    preheader = rawTracking
+      ? `Dispatched! Tracking number: ${rawTracking}.`
+      : `Your Auggie Tech order ${order.order_ref} has been dispatched.`;
+    heading = 'Your Package Is On The Way';
+    bodyLine = rawTracking
+      ? `Hi ${safeName}, great news! Your Auggie Tech order <strong>${safeRef}</strong> has shipped${
+          carrierName ? ` via <strong>${carrierName}</strong>` : ''
+        }. Use the tracking details below to follow your delivery.`
+      : `Hi ${safeName}, great news! Your Auggie Tech order <strong>${safeRef}</strong> has been dispatched${
+          carrierName ? ` via <strong>${carrierName}</strong>` : ''
+        }. Live courier tracking details will appear on your tracking page as soon as the carrier posts the first scan.`;
+    ctaLabel = trackingLink ? 'Track Shipment Live' : 'Check Tracking Status';
+    ctaHref = trackingLink || trackOrderPortalLink;
+    stepIndex = 2;
+  } else if (eventType === 'order_delivered') {
+    badgeText = 'ORDER DELIVERED';
+    badgeBg = '#064e3b';
+    badgeColor = '#6ee7b7';
+    badgeBorder = '#10b981';
+    subject = `Delivered: Auggie Tech Order (${order.order_ref})`;
+    preheader = `Your Auggie Tech order ${order.order_ref} has been delivered.`;
+    heading = 'Your Order Has Been Delivered';
+    bodyLine = `Hi ${safeName}, delivery has been confirmed for your Auggie Tech order <strong>${safeRef}</strong>. Thank you for choosing Auggie Tech!`;
+    ctaLabel = 'View Order Receipt';
+    ctaHref = trackOrderPortalLink;
+    stepIndex = 3;
+  } else if (eventType === 'order_problem') {
+    badgeText = 'ORDER STATUS UPDATE';
+    badgeBg = '#451a03';
+    badgeColor = '#fcd34d';
+    badgeBorder = '#f59e0b';
+    const safeReason = escapeHtml(
+      options?.problemReason ||
+        'Our fulfillment team noticed an adjustment or cancellation affecting your order and is reviewing it right away.'
+    );
+    subject = `Important Update Regarding Order ${order.order_ref} — Auggie Tech`;
+    preheader = `Status update for Auggie Tech order ${order.order_ref}.`;
+    heading = 'Important Order Update';
+    bodyLine = `Hi ${safeName}, we wanted to update you on order <strong>${safeRef}</strong>: ${safeReason}`;
+    ctaLabel = 'Check Order Status';
+    ctaHref = trackOrderPortalLink;
+  }
+
+  const shippingLogisticsBlock =
+    (eventType === 'order_shipped' || eventType === 'order_delivered') && (carrierName || trackingNum)
+      ? `
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:16px;background:#082f49;border:1px solid #0284c7;border-radius:12px;">
+          <tr>
+            <td style="padding:14px 16px;">
+              <div style="font-size:10px;font-weight:700;letter-spacing:0.16em;color:#38bdf8;text-transform:uppercase;margin-bottom:8px;">
+                Courier &amp; Tracking Details
+              </div>
+              ${
+                carrierName
+                  ? `<div style="font-size:13px;color:#e2e8f0;margin-bottom:4px;"><strong style="color:#94a3b8;">Courier:</strong> ${carrierName}</div>`
+                  : ''
+              }
+              ${
+                trackingNum
+                  ? `<div style="font-size:13px;color:#e2e8f0;"><strong style="color:#94a3b8;">Tracking Number:</strong> <span style="font-family:'Courier New',monospace;color:#22d3ee;font-weight:700;">${trackingNum}</span></div>`
+                  : ''
+              }
+            </td>
+          </tr>
+        </table>`
+      : '';
+
+  const productRowHtml = `
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:16px;background:#020617;border:1px solid #1e293b;border-radius:12px;">
+      <tr>
+        <td style="padding:16px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+            <tr>
+              ${
+                safeProductImage
+                  ? `<td width="72" valign="top" style="padding-right:14px;">
+                       <img src="${safeProductImage}" alt="${safeProduct}" width="64" height="64" style="display:block;width:64px;height:64px;border-radius:10px;object-fit:cover;border:1px solid #1e293b;background:#0f172a;" />
+                     </td>`
+                  : ''
+              }
+              <td valign="top">
+                <div style="font-size:14px;font-weight:700;color:#ffffff;line-height:1.35;">${safeProduct}</div>
+                <div style="font-size:12px;color:#94a3b8;margin-top:3px;">Variant: ${safeVariant} &bull; Qty: <strong style="color:#e2e8f0;">${qty}</strong></div>
+                <div style="font-size:12px;color:#38bdf8;font-family:'Courier New',monospace;margin-top:4px;">Unit Price: ${escapeHtml(
+                  productPriceDisplay
+                )}</div>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>`;
+
+  const supportHtml = supportEmail
+    ? `Need assistance with your order? Email our team at <a href="mailto:${escapeHtml(
+        supportEmail
+      )}" style="color:#22d3ee;text-decoration:none;font-weight:600;">${escapeHtml(
+        supportEmail
+      )}</a> or use your Order Reference on our <a href="${escapeHtml(
+        trackOrderPortalLink
+      )}" style="color:#22d3ee;text-decoration:none;font-weight:600;">Track Order</a> page.`
+    : `Need assistance with your order? Visit our <a href="${escapeHtml(
+        trackOrderPortalLink
+      )}" style="color:#22d3ee;text-decoration:none;font-weight:600;">Track My Order</a> portal with your Order Reference (<strong>${safeRef}</strong>) and email address.`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#020617;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${escapeHtml(preheader)}</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#020617;padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#0f172a;border:1px solid #1e293b;border-radius:16px;overflow:hidden;">
+          <!-- Top Accent Bar -->
+          <tr>
+            <td style="height:4px;background:linear-gradient(90deg,#06b6d4 0%,#2563eb 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <!-- Header -->
+          <tr>
+            <td style="padding:26px 24px 10px 24px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <span style="font-size:13px;font-weight:800;letter-spacing:0.24em;color:#22d3ee;text-transform:uppercase;">AUGGIE TECH</span>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;padding:5px 10px;border-radius:999px;background:${badgeBg};border:1px solid ${badgeBorder};color:${badgeColor};font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;">
+                      ${badgeText}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Main Body -->
+          <tr>
+            <td style="padding:10px 24px 26px 24px;">
+              <h1 style="margin:8px 0 12px 0;font-size:22px;line-height:1.3;font-weight:800;color:#ffffff;">${heading}</h1>
+              <p style="margin:0;font-size:14px;line-height:1.65;color:#cbd5e1;">${bodyLine}</p>
+
+              ${renderProgressSteps(stepIndex, eventType === 'order_problem')}
+
+              <!-- Product Block -->
+              ${productRowHtml}
+
+              <!-- Order Summary Table -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:16px;background:#020617;border:1px solid #1e293b;border-radius:12px;">
+                <tr>
+                  <td style="padding:16px;">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:0.16em;color:#22d3ee;text-transform:uppercase;margin-bottom:10px;">
+                      Order &amp; Payment Summary
+                    </div>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:13px;line-height:1.7;">
+                      <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Order Number</td>
+                        <td align="right" style="color:#22d3ee;font-family:'Courier New',monospace;font-weight:700;padding:3px 0;">${safeRef}</td>
+                      </tr>
+                      <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Order Date</td>
+                        <td align="right" style="color:#e2e8f0;padding:3px 0;">${escapeHtml(orderDateDisplay)}</td>
+                      </tr>
+                      <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Payment Status</td>
+                        <td align="right" style="color:${
+                          order.payment_status === 'paid' ? '#34d399' : '#fbbf24'
+                        };font-weight:700;padding:3px 0;">${escapeHtml(paymentStatusDisplay)}</td>
+                      </tr>
+                      <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Shipping</td>
+                        <td align="right" style="color:#e2e8f0;padding:3px 0;">${escapeHtml(shippingDisplay)}</td>
+                      </tr>
+                      <tr>
+                        <td style="color:#ffffff;font-weight:700;padding-top:10px;border-top:1px solid #1e293b;">Total Amount Paid</td>
+                        <td align="right" style="color:#ffffff;font-family:'Courier New',monospace;font-size:15px;font-weight:800;padding-top:10px;border-top:1px solid #1e293b;">${escapeHtml(
+                          totalPaidDisplay
+                        )}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Courier / Tracking (only when genuinely available) -->
+              ${shippingLogisticsBlock}
+
+              <!-- Delivery Address -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:16px;background:#020617;border:1px solid #1e293b;border-radius:12px;">
+                <tr>
+                  <td style="padding:16px;">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:0.16em;color:#22d3ee;text-transform:uppercase;margin-bottom:6px;">
+                      Delivery Address
+                    </div>
+                    <div style="font-size:13px;line-height:1.6;color:#e2e8f0;">
+                      <strong style="color:#ffffff;">${safeName}</strong><br/>
+                      ${formattedAddressHtml}<br/>
+                      <span style="color:#94a3b8;font-family:'Courier New',monospace;">${escapeHtml(order.phone)}</span>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Primary CTA -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:22px;">
+                <tr>
+                  <td align="center">
+                    <a href="${escapeHtml(
+                      ctaHref
+                    )}" style="display:inline-block;background:linear-gradient(90deg,#06b6d4 0%,#2563eb 100%);color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;padding:13px 26px;border-radius:10px;letter-spacing:0.03em;">
+                      ${escapeHtml(ctaLabel)}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Customer Support Footer -->
+          <tr>
+            <td style="background:#020617;border-top:1px solid #1e293b;padding:18px 24px;text-align:center;">
+              <p style="margin:0 0 6px 0;font-size:12px;line-height:1.6;color:#94a3b8;">${supportHtml}</p>
+              <p style="margin:0;font-size:11px;color:#475569;">&copy; ${new Date().getUTCFullYear()} Auggie Tech. Precision Magnetic Power.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const textLines = [
+    `AUGGIE TECH — ${badgeText}`,
+    '',
+    heading,
+    '',
+    `Customer: ${order.customer_name}`,
+    `Order Number: ${order.order_ref}`,
+    `Order Date: ${orderDateDisplay}`,
+    `Payment Status: ${paymentStatusDisplay}`,
+    `Product: ${order.product_name} (${order.variant_name || 'Standard Edition'})`,
+    `Quantity: ${qty}`,
+    `Product Price: ${productPriceDisplay}`,
+    `Shipping: ${shippingDisplay}`,
+    `Total Amount Paid: ${totalPaidDisplay}`,
+    `Delivery Address: ${formattedAddressText} (${order.phone})`,
+  ];
+  if ((eventType === 'order_shipped' || eventType === 'order_delivered') && (carrierRaw || rawTracking)) {
+    if (carrierRaw) textLines.push(`Courier: ${carrierRaw}`);
+    if (rawTracking) textLines.push(`Tracking Number: ${rawTracking}`);
+    if (trackingLink) textLines.push(`Track Shipment: ${trackingLink}`);
+  }
+  textLines.push(`Track Order Portal: ${trackOrderPortalLink}`);
+  if (supportEmail) {
+    textLines.push(`Customer Support: ${supportEmail}`);
+  }
+
+  return { subject, html, text: textLines.join('\n') };
 }
 
 export async function sendOrderLifecycleEmail(
   order: OrderRecord,
-  eventType: NotificationLogRecord['event_type'],
+  eventType: OrderLifecycleEvent,
   options?: { dryRun?: boolean; problemReason?: string }
 ): Promise<{
   sent: boolean;
@@ -227,227 +726,212 @@ export async function sendOrderLifecycleEmail(
   skippedNotConfigured?: boolean;
   dryRun?: boolean;
   provider: string;
+  status?: NotificationLogRecord['status'];
   error?: string;
+  messageId?: string;
 }> {
   if (!order.email || !order.order_ref) {
     return { sent: false, deduplicated: false, provider: 'none', error: 'Missing order email or reference.' };
   }
 
-  // Enforce strict truth checks before sending lifecycle notifications
-  if ((eventType === 'order_confirmed' || eventType === 'order_processing') && order.payment_status !== 'paid') {
-    return {
-      sent: false,
-      deduplicated: false,
-      provider: 'none',
-      error: 'Order lifecycle email is only sent after successful payment confirmation.',
-    };
+  const cleanRef = order.order_ref.trim().toUpperCase();
+  const lockKey = `${cleanRef}:${eventType}`;
+  if (!options?.dryRun) {
+    const existingFlight = inFlightOrderEmails.get(lockKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
-  if (eventType === 'order_shipped' && !order.tracking_number) {
-    return {
-      sent: false,
-      deduplicated: false,
-      provider: 'none',
-      error: 'Cannot send shipping confirmation before CJ confirms a real tracking number.',
-    };
-  }
+  const run = (async () => {
+    // Re-load authoritative saved order record from Supabase as source of truth
+    const savedOrder = options?.dryRun ? order : (await getOrderByRef(cleanRef)) || order;
 
-  if (eventType === 'order_delivered' && order.status !== 'delivered') {
-    return {
-      sent: false,
-      deduplicated: false,
-      provider: 'none',
-      error: 'Cannot send delivery confirmation before CJ confirms delivery.',
-    };
-  }
-
-  const alreadySent = await hasNotificationBeenSent(order.order_ref, eventType);
-  if (alreadySent) {
-    return { sent: false, deduplicated: true, provider: 'ledger' };
-  }
-
-  const safeName = escapeHtml(order.customer_name);
-  const safeRef = escapeHtml(order.order_ref);
-  const safeProduct = escapeHtml(order.product_name);
-  const safeVariant = escapeHtml(order.variant_name || 'Standard Edition');
-  const displayAmount =
-    typeof order.usd_display_price === 'number' && order.usd_display_price > 0
-      ? `${formatMoney(order.usd_display_price * order.quantity, 'USD')} (${formatMoney(order.total_amount, order.currency || 'NGN')})`
-      : formatMoney(order.total_amount, order.currency || 'NGN');
-  const safeTotal = escapeHtml(displayAmount);
-  const trackingNum = order.tracking_number ? escapeHtml(order.tracking_number) : '';
-  const trackingLink = buildTrackingUrl(order.tracking_number, order.tracking_url);
-  const cleanCarrier = (order.logistic_name || 'Express Courier')
-    .replace(/cjp\w*\s*postal/i, 'International Tracked Postal')
-    .replace(/cjp\w*\s*liquid/i, 'Standard Tracked Express')
-    .replace(/cj\s*packet|cjpacket/gi, 'Express Tracked')
-    .replace(/\bcj(?:dropshipping)?\b/gi, 'Express')
-    .trim();
-  const carrierName = escapeHtml(cleanCarrier);
-  const appBase = buildAppBaseUrl();
-  const trackOrderPortalLink = appBase ? `${appBase}/?track=${encodeURIComponent(order.order_ref)}` : '';
-
-  let subject = '';
-  let heading = '';
-  let bodyLine = '';
-  let ctaBlock = '';
-
-  if (eventType === 'order_confirmed') {
-    subject = `Order Confirmed (${order.order_ref}) — Auggie Tech`;
-    heading = 'Payment Confirmed — Order Received';
-    bodyLine = `Hi ${safeName}, thank you for your order with Auggie Tech. Your payment of <strong>${safeTotal}</strong> has been confirmed and your order is queued for fulfillment.`;
-    ctaBlock = trackOrderPortalLink
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Track Your Order</a></p>`
-      : '';
-  } else if (eventType === 'order_processing') {
-    subject = `Order Processing (${order.order_ref}) — Auggie Tech`;
-    heading = 'Your Order Is Being Prepared';
-    bodyLine = `Hi ${safeName}, your Auggie Tech order <strong>${safeRef}</strong> is now in fulfillment processing and being prepared for dispatch via <strong>${carrierName}</strong>.`;
-    ctaBlock = trackOrderPortalLink
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">View Live Status</a></p>`
-      : '';
-  } else if (eventType === 'order_shipped') {
-    subject = `Your Auggie Tech Order Has Shipped (${order.order_ref})`;
-    heading = 'Your Package Is On The Way';
-    bodyLine = `Hi ${safeName}, great news! Your Auggie Tech order has been dispatched via <strong>${carrierName}</strong>.<br/><br/>Tracking Number: <strong style="font-family:monospace;color:#22d3ee;">${trackingNum}</strong>`;
-    ctaBlock = trackingLink
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackingLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Track Shipment</a></p>`
-      : '';
-  } else if (eventType === 'order_problem') {
-    const safeReason = escapeHtml(
-      options?.problemReason ||
-        'Our fulfillment team noticed a delay or adjustment needed on your order and is reviewing it right away.'
-    );
-    subject = `Update Regarding Your Order (${order.order_ref}) — Auggie Tech`;
-    heading = 'Important Order Status Update';
-    bodyLine = `Hi ${safeName}, we wanted to keep you updated regarding order <strong>${safeRef}</strong>: ${safeReason}`;
-    ctaBlock = trackOrderPortalLink
-      ? `<p style="margin:24px 0;"><a href="${escapeHtml(trackOrderPortalLink)}" style="background:#06b6d4;color:#020617;padding:12px 22px;border-radius:10px;text-decoration:none;font-weight:700;">Check Order Status</a></p>`
-      : '';
-  } else {
-    subject = `Delivered: Auggie Tech Order (${order.order_ref})`;
-    heading = 'Your Order Has Been Delivered';
-    bodyLine = `Hi ${safeName}, our logistics partner confirmed that your Auggie Tech order <strong>${safeRef}</strong> has been delivered. Thank you for choosing Auggie Tech!`;
-  }
-
-  const html = `
-  <div style="font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;padding:32px 20px;">
-    <div style="max-width:560px;margin:0 auto;background:#0f172a;border:1px solid rgba(34,211,238,0.3);border-radius:16px;padding:28px;">
-      <p style="margin:0 0 8px;font-size:11px;letter-spacing:0.25em;color:#22d3ee;font-weight:700;">AUGGIE TECH</p>
-      <h1 style="margin:0 0 16px;font-size:22px;color:#ffffff;">${heading}</h1>
-      <p style="margin:0 0 18px;line-height:1.6;font-size:14px;color:#cbd5e1;">${bodyLine}</p>
-      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:16px;font-size:13px;line-height:1.7;">
-        <div><strong>Order Reference:</strong> <span style="font-family:monospace;color:#22d3ee;">${safeRef}</span></div>
-        <div><strong>Product:</strong> ${safeProduct} (${safeVariant})</div>
-        <div><strong>Quantity:</strong> ${Number(order.quantity)}</div>
-        <div><strong>Total:</strong> ${safeTotal}</div>
-      </div>
-      ${ctaBlock}
-      <p style="margin:20px 0 0;font-size:12px;color:#64748b;">Keep your Order Reference (${safeRef}) and email to check live progress anytime on Auggie Tech Track My Order.</p>
-    </div>
-  </div>`;
-
-  const text = `${heading}\n\nOrder Reference: ${order.order_ref}\nProduct: ${order.product_name} (${order.variant_name || 'Standard'}) x${order.quantity}\nTotal: ${displayAmount}${
-    order.tracking_number ? `\nTracking Number: ${order.tracking_number}\nTrack Link: ${trackingLink}` : ''
-  }`;
-
-  if (options?.dryRun) {
-    return { sent: true, deduplicated: false, dryRun: true, provider: getEmailProviderStatus().provider };
-  }
-
-  const emailStatus = getEmailProviderStatus();
-  if (
-    !emailStatus.configured ||
-    emailStatus.testingMode ||
-    isTestingSenderAddress(emailStatus.fromAddress) ||
-    Boolean(emailStatus.domainWarning)
-  ) {
-    const skipMsg =
-      emailStatus.domainWarning ||
-      'Customer lifecycle email paused while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev) or an unverified domain.';
-    const now = new Date().toISOString();
-    await recordNotificationLog({
-      order_ref: order.order_ref,
-      event_type: eventType,
-      recipient_email: order.email,
-      provider: emailStatus.provider,
-      status: 'skipped_not_configured',
-      error_message: skipMsg,
-      sent_at: now,
-    });
-    return {
-      sent: false,
-      deduplicated: false,
-      skippedNotConfigured: true,
-      provider: emailStatus.provider,
-      error: skipMsg,
-    };
-  }
-
-  try {
-    const result = await sendEmailRaw({
-      to: order.email,
-      subject,
-      html,
-      text,
-    });
-
-    const now = new Date().toISOString();
-    const logStatus: NotificationLogRecord['status'] = result.ok
-      ? 'sent'
-      : result.skippedNotConfigured
-      ? 'skipped_not_configured'
-      : 'failed';
-
-    await recordNotificationLog({
-      order_ref: order.order_ref,
-      event_type: eventType,
-      recipient_email: order.email,
-      provider: result.provider,
-      status: logStatus,
-      error_message: result.error || null,
-      sent_at: now,
-    });
-
-    if (result.ok) {
-      if (eventType === 'order_confirmed') {
-        await updateOrderRecord(order.order_ref, { notified_order_confirmed_at: now });
-      } else if (eventType === 'order_processing') {
-        await updateOrderRecord(order.order_ref, { notified_processing_at: now });
-      } else if (eventType === 'order_shipped') {
-        await updateOrderRecord(order.order_ref, { notified_shipped_at: now });
-      } else if (eventType === 'order_delivered') {
-        await updateOrderRecord(order.order_ref, { notified_delivered_at: now });
-      } else if (eventType === 'order_problem') {
-        await updateOrderRecord(order.order_ref, { notified_problem_at: now });
-      }
+    if (!savedOrder.email || !isValidEmailAddress(savedOrder.email)) {
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: 'none',
+        error: 'Order record does not contain a valid customer email address.',
+      };
     }
 
-    return {
-      sent: result.ok,
-      deduplicated: false,
-      skippedNotConfigured: result.skippedNotConfigured,
-      provider: result.provider,
-      error: result.error,
-    };
-  } catch (err: any) {
-    const now = new Date().toISOString();
-    await recordNotificationLog({
-      order_ref: order.order_ref,
-      event_type: eventType,
-      recipient_email: order.email,
-      provider: getEmailProviderStatus().provider,
-      status: 'failed',
-      error_message: err?.message || 'Email dispatch error',
-      sent_at: now,
+    // Strict stage eligibility checks — never send confirmation without verified payment,
+    // and never send shipping/delivery merely because payment succeeded.
+    if (eventType === 'order_confirmed' && savedOrder.payment_status !== 'paid') {
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: 'none',
+        error: 'Order confirmation email can only be sent after successful payment verification.',
+      };
+    }
+
+    if (
+      eventType === 'order_processing' &&
+      (savedOrder.payment_status !== 'paid' ||
+        !['processing', 'shipped', 'delivered'].includes(String(savedOrder.status).toLowerCase()))
+    ) {
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: 'none',
+        error: 'Processing email requires a paid order whose status is Processing (or later).',
+      };
+    }
+
+    if (
+      eventType === 'order_shipped' &&
+      (savedOrder.payment_status !== 'paid' ||
+        !['shipped', 'delivered'].includes(String(savedOrder.status).toLowerCase()))
+    ) {
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: 'none',
+        error: 'Shipping email requires a paid order whose status is Shipped (or Delivered).',
+      };
+    }
+
+    if (
+      eventType === 'order_delivered' &&
+      (savedOrder.payment_status !== 'paid' || String(savedOrder.status).toLowerCase() !== 'delivered')
+    ) {
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: 'none',
+        error: 'Delivery email requires a paid order genuinely marked as Delivered.',
+      };
+    }
+
+    const alreadySentInLedger = await hasNotificationBeenSent(savedOrder.order_ref, eventType);
+    if (alreadySentInLedger || hasMilestoneTimestamp(savedOrder, eventType)) {
+      return { sent: false, deduplicated: true, provider: 'ledger', status: 'sent' as const };
+    }
+
+    const { subject, html, text } = buildCustomerOrderEmailContent(savedOrder, eventType, {
+      problemReason: options?.problemReason,
     });
-    return {
-      sent: false,
-      deduplicated: false,
-      provider: getEmailProviderStatus().provider,
-      error: err?.message || 'Email dispatch failed',
-    };
+
+    if (options?.dryRun) {
+      return {
+        sent: true,
+        deduplicated: false,
+        dryRun: true,
+        provider: getEmailProviderStatus().provider,
+      };
+    }
+
+    const emailStatus = getEmailProviderStatus();
+    if (
+      !emailStatus.configured ||
+      emailStatus.testingMode ||
+      isTestingSenderAddress(emailStatus.fromAddress) ||
+      Boolean(emailStatus.domainWarning)
+    ) {
+      const skipMsg =
+        emailStatus.domainWarning ||
+        'Customer lifecycle email paused while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev) or an unverified domain.';
+      const now = new Date().toISOString();
+      await recordNotificationLog({
+        order_ref: savedOrder.order_ref,
+        event_type: eventType,
+        recipient_email: savedOrder.email,
+        provider: emailStatus.provider,
+        status: 'skipped_not_configured',
+        error_message: skipMsg,
+        sent_at: now,
+      });
+      return {
+        sent: false,
+        deduplicated: false,
+        skippedNotConfigured: true,
+        provider: emailStatus.provider,
+        status: 'skipped_not_configured' as const,
+        error: skipMsg,
+      };
+    }
+
+    try {
+      const result = await sendEmailRaw({
+        to: savedOrder.email,
+        subject,
+        html,
+        text,
+        replyTo: getSupportEmail(),
+      });
+
+      const now = new Date().toISOString();
+      const logStatus: NotificationLogRecord['status'] = result.ok
+        ? 'sent'
+        : result.skippedNotConfigured
+          ? 'skipped_not_configured'
+          : 'failed';
+
+      await recordNotificationLog({
+        order_ref: savedOrder.order_ref,
+        event_type: eventType,
+        recipient_email: savedOrder.email,
+        provider: result.provider,
+        status: logStatus,
+        error_message: result.ok ? null : result.error || null,
+        sent_at: now,
+      });
+
+      if (result.ok) {
+        if (eventType === 'order_confirmed') {
+          await updateOrderRecord(savedOrder.order_ref, { notified_order_confirmed_at: now });
+        } else if (eventType === 'order_processing') {
+          await updateOrderRecord(savedOrder.order_ref, { notified_processing_at: now });
+        } else if (eventType === 'order_shipped') {
+          await updateOrderRecord(savedOrder.order_ref, { notified_shipped_at: now });
+        } else if (eventType === 'order_delivered') {
+          await updateOrderRecord(savedOrder.order_ref, { notified_delivered_at: now });
+        } else if (eventType === 'order_problem') {
+          await updateOrderRecord(savedOrder.order_ref, { notified_problem_at: now });
+        }
+      }
+
+      return {
+        sent: result.ok,
+        deduplicated: false,
+        skippedNotConfigured: result.skippedNotConfigured,
+        provider: result.provider,
+        messageId: result.messageId,
+        status: logStatus,
+        error: result.error,
+      };
+    } catch (err: any) {
+      const now = new Date().toISOString();
+      const errMsg = err?.message || 'Email dispatch failed';
+      await recordNotificationLog({
+        order_ref: savedOrder.order_ref,
+        event_type: eventType,
+        recipient_email: savedOrder.email,
+        provider: getEmailProviderStatus().provider,
+        status: 'failed',
+        error_message: errMsg,
+        sent_at: now,
+      });
+      return {
+        sent: false,
+        deduplicated: false,
+        provider: getEmailProviderStatus().provider,
+        status: 'failed' as const,
+        error: errMsg,
+      };
+    }
+  })();
+
+  if (!options?.dryRun) {
+    inFlightOrderEmails.set(lockKey, run);
+    run.finally(() => {
+      inFlightOrderEmails.delete(lockKey);
+    });
   }
+
+  return run;
 }
 
 /**
@@ -475,10 +959,8 @@ export async function sendAdminAlertEmail(params: {
     };
   }
 
-  const verifiedOwnerEmail = (process.env.RESEND_TEST_EMAIL || '')
-    .trim()
-    .replace(/^["']|["']$/g, '');
-  if (!verifiedOwnerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedOwnerEmail)) {
+  const verifiedOwnerEmail = extractSenderEmail(cleanEmailEnv('RESEND_TEST_EMAIL'));
+  if (!verifiedOwnerEmail || !isValidEmailAddress(verifiedOwnerEmail)) {
     return {
       sent: false,
       provider: status.provider,
@@ -540,6 +1022,7 @@ export async function sendResendTestEmail(): Promise<{
   to?: string;
   from?: string;
   provider: string;
+  messageId?: string;
   error?: string;
 }> {
   const status = getEmailProviderStatus();
@@ -553,10 +1036,8 @@ export async function sendResendTestEmail(): Promise<{
     };
   }
 
-  const verifiedOwnerEmail = (process.env.RESEND_TEST_EMAIL || '')
-    .trim()
-    .replace(/^["']|["']$/g, '');
-  if (!verifiedOwnerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedOwnerEmail)) {
+  const verifiedOwnerEmail = extractSenderEmail(cleanEmailEnv('RESEND_TEST_EMAIL'));
+  if (!verifiedOwnerEmail || !isValidEmailAddress(verifiedOwnerEmail)) {
     return {
       sent: false,
       provider: status.provider,
@@ -566,18 +1047,21 @@ export async function sendResendTestEmail(): Promise<{
   }
 
   const appUrl = buildAppBaseUrl() || 'https://auggietech.vercel.app';
+  const supportEmail = getSupportEmail();
   const result = await sendEmailRaw({
     to: verifiedOwnerEmail,
+    replyTo: supportEmail,
     subject: 'Auggie Tech — Resend Email Configuration Test',
     html: `<div style="font-family:system-ui,-apple-system,sans-serif;background:#020617;color:#e2e8f0;padding:24px;">
       <div style="max-width:520px;margin:0 auto;background:#0f172a;border:1px solid rgba(34,211,238,0.3);border-radius:14px;padding:24px;">
         <p style="margin:0 0 8px;font-size:11px;letter-spacing:0.25em;color:#22d3ee;font-weight:700;">AUGGIE TECH</p>
         <h2 style="margin:0 0 12px;color:#ffffff;">Resend Test Email Successful</h2>
         <p style="margin:0 0 12px;font-size:14px;color:#cbd5e1;">Your Auggie Tech backend email integration is working cleanly using <code>${escapeHtml(status.fromAddress)}</code>.</p>
+        <p style="margin:0 0 6px;font-size:12px;color:#94a3b8;">Support Contact: ${escapeHtml(supportEmail || 'Not configured')}</p>
         <p style="margin:0;font-size:12px;color:#94a3b8;">Storefront URL: ${escapeHtml(appUrl)}</p>
       </div>
     </div>`,
-    text: `Auggie Tech Resend Test Email\n\nSender: ${status.fromAddress}\nStorefront: ${appUrl}`,
+    text: `Auggie Tech Resend Test Email\n\nSender: ${status.fromAddress}\nSupport Contact: ${supportEmail || 'Not configured'}\nStorefront: ${appUrl}`,
   });
 
   return {
@@ -585,6 +1069,7 @@ export async function sendResendTestEmail(): Promise<{
     to: verifiedOwnerEmail,
     from: status.fromAddress,
     provider: result.provider,
+    messageId: result.messageId,
     error: result.error,
   };
 }

@@ -212,6 +212,11 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [selectedCourierIdx, setSelectedCourierIdx] = useState(0);
   const [actionBusyRef, setActionBusyRef] = useState<string | null>(null);
   const [selectedOrderModal, setSelectedOrderModal] = useState<any | null>(null);
+  const [statusDraftMap, setStatusDraftMap] = useState<Record<string, string>>({});
+  const [modalStatusDraft, setModalStatusDraft] = useState<string>('confirmed');
+  const [modalCourierInput, setModalCourierInput] = useState<string>('');
+  const [modalTrackingInput, setModalTrackingInput] = useState<string>('');
+  const [retryingEmailKey, setRetryingEmailKey] = useState<string | null>(null);
   const [browserAlertPerm, setBrowserAlertPerm] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
   );
@@ -480,6 +485,192 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setFeedbackMsg({ type: 'error', text: err.message || 'Unable to send test email.' });
     } finally {
       setSendingTestEmail(false);
+    }
+  };
+
+  const openOrderModal = (ord: any) => {
+    setSelectedOrderModal(ord);
+    setModalStatusDraft(String(ord.status || 'confirmed').toLowerCase());
+    setModalCourierInput(ord.logistic_name || '');
+    setModalTrackingInput(ord.tracking_number || '');
+  };
+
+  const getOrderMilestoneEmails = (ord: any) => {
+    const refUpper = String(ord?.order_ref || '').toUpperCase();
+    const milestones: Array<{
+      eventType: 'order_confirmed' | 'order_processing' | 'order_shipped' | 'order_delivered';
+      label: string;
+      shortLabel: string;
+      tsField: string;
+      eligible: boolean;
+    }> = [
+      {
+        eventType: 'order_confirmed',
+        label: 'Order Confirmation',
+        shortLabel: 'Confirmed',
+        tsField: 'notified_order_confirmed_at',
+        eligible: ord.payment_status === 'paid',
+      },
+      {
+        eventType: 'order_processing',
+        label: 'Order Processing',
+        shortLabel: 'Processing',
+        tsField: 'notified_processing_at',
+        eligible:
+          ord.payment_status === 'paid' &&
+          ['processing', 'shipped', 'delivered'].includes(String(ord.status || '').toLowerCase()),
+      },
+      {
+        eventType: 'order_shipped',
+        label: 'Order Shipped',
+        shortLabel: 'Shipped',
+        tsField: 'notified_shipped_at',
+        eligible:
+          ord.payment_status === 'paid' &&
+          ['shipped', 'delivered'].includes(String(ord.status || '').toLowerCase()),
+      },
+      {
+        eventType: 'order_delivered',
+        label: 'Order Delivered',
+        shortLabel: 'Delivered',
+        tsField: 'notified_delivered_at',
+        eligible:
+          ord.payment_status === 'paid' && String(ord.status || '').toLowerCase() === 'delivered',
+      },
+    ];
+
+    return milestones.map((m) => {
+      const log = notifications.find(
+        (n) => String(n.order_ref || '').toUpperCase() === refUpper && n.event_type === m.eventType
+      );
+      const sentAt = ord[m.tsField] || (log?.status === 'sent' ? log.sent_at : null);
+      const status: 'sent' | 'failed' | 'skipped_not_configured' | 'pending' = sentAt
+        ? 'sent'
+        : log?.status === 'failed'
+          ? 'failed'
+          : log?.status === 'skipped_not_configured'
+            ? 'skipped_not_configured'
+            : 'pending';
+      return {
+        ...m,
+        status,
+        sentAt: sentAt || log?.sent_at || null,
+        errorMessage: log?.error_message || null,
+      };
+    });
+  };
+
+  const formatEmailOutcomeText = (prefix: string, emailRes: any): { type: 'success' | 'error'; text: string } => {
+    if (!emailRes) {
+      return { type: 'success', text: prefix };
+    }
+    if (emailRes.sent) {
+      const idNote = emailRes.messageId ? ` (ID: ${emailRes.messageId})` : '';
+      return { type: 'success', text: `${prefix} Customer email sent via ${emailRes.provider}${idNote}.` };
+    }
+    if (emailRes.deduplicated) {
+      return {
+        type: 'success',
+        text: `${prefix} Customer email was already sent earlier (duplicate skipped).`,
+      };
+    }
+    if (emailRes.skippedNotConfigured) {
+      return {
+        type: 'error',
+        text: `${prefix} Email paused: ${emailRes.error || 'Verify custom EMAIL_FROM domain in Resend, then click Retry.'}`,
+      };
+    }
+    return {
+      type: 'error',
+      text: `${prefix} Customer email failed: ${emailRes.error || 'Unknown error.'} (You can safely click Retry Email.)`,
+    };
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderRef: string,
+    nextStatus: string,
+    trackingNumber?: string,
+    courierName?: string
+  ) => {
+    if (!adminToken) return;
+    setActionBusyRef(orderRef);
+    setFeedbackMsg(null);
+    try {
+      const payload: Record<string, unknown> = { status: nextStatus };
+      if (trackingNumber !== undefined) payload.trackingNumber = trackingNumber;
+      if (courierName !== undefined) payload.courierName = courierName;
+
+      const result = await safeFetchJson<any>(
+        `/api/admin/orders/${encodeURIComponent(orderRef)}/status`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      if (!result.ok || !result.data?.success) {
+        throw new Error(result.error || result.data?.error || 'Failed updating order status.');
+      }
+
+      setStatusDraftMap((prev) => ({
+        ...prev,
+        [orderRef]: String(result.data?.order?.status || nextStatus),
+      }));
+
+      const outcome = formatEmailOutcomeText(
+        `Order ${orderRef} saved as "${nextStatus.toUpperCase()}".`,
+        result.data.emailResult
+      );
+      setFeedbackMsg(outcome);
+
+      await loadDashboard(adminToken, true);
+      if (selectedOrderModal?.order_ref === orderRef && result.data.order) {
+        openOrderModal(result.data.order);
+      }
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Failed updating order status.' });
+    } finally {
+      setActionBusyRef(null);
+    }
+  };
+
+  const handleRetryOrderEmail = async (orderRef: string, eventType: string) => {
+    if (!adminToken) return;
+    const key = `${orderRef}:${eventType}`;
+    setRetryingEmailKey(key);
+    setFeedbackMsg(null);
+    try {
+      const result = await safeFetchJson<any>(
+        `/api/admin/orders/${encodeURIComponent(orderRef)}/notifications/retry`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ eventType }),
+        }
+      );
+
+      if (!result.ok || !result.data?.success) {
+        throw new Error(result.error || result.data?.error || 'Failed retrying customer email.');
+      }
+
+      setFeedbackMsg(
+        formatEmailOutcomeText(`Retry (${eventType}) for ${orderRef}:`, result.data.emailResult)
+      );
+      await loadDashboard(adminToken, true);
+      if (selectedOrderModal?.order_ref === orderRef && result.data.order) {
+        setSelectedOrderModal(result.data.order);
+      }
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Retry request failed.' });
+    } finally {
+      setRetryingEmailKey(null);
     }
   };
 
@@ -863,7 +1054,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         ? 'RESEND (Testing Only)'
                         : integrations.emailDomainWarning
                           ? `${integrations.emailProvider.toUpperCase()} (Verify Domain)`
-                          : integrations.emailProvider.toUpperCase()}
+                          : `${integrations.emailProvider.toUpperCase()} (Customer Ready)`}
                   </span>
                 </div>
               </div>
@@ -1015,17 +1206,98 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                   <span>{ord.cj_payment_error || ord.cj_dispatch_error}</span>
                                 </p>
                               )}
+
+                              {/* Customer Transactional Email Milestone Strip */}
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 mr-1">
+                                  Emails:
+                                </span>
+                                {getOrderMilestoneEmails(ord).map((m) => {
+                                  const isRetrying = retryingEmailKey === `${ord.order_ref}:${m.eventType}`;
+                                  return (
+                                    <span key={m.eventType} className="inline-flex items-center gap-1">
+                                      <span
+                                        title={m.errorMessage || (m.sentAt ? `Sent ${new Date(m.sentAt).toLocaleString()}` : 'Not yet triggered')}
+                                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                                          m.status === 'sent'
+                                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                            : m.status === 'failed'
+                                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                              : m.status === 'skipped_not_configured'
+                                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                                : 'bg-slate-900 border-slate-800 text-slate-500'
+                                        }`}
+                                      >
+                                        {m.shortLabel}:{' '}
+                                        {m.status === 'sent'
+                                          ? 'Sent'
+                                          : m.status === 'failed'
+                                            ? 'Failed'
+                                            : m.status === 'skipped_not_configured'
+                                              ? 'Paused'
+                                              : '—'}
+                                      </span>
+                                      {(m.status === 'failed' || m.status === 'skipped_not_configured') &&
+                                        m.eligible && (
+                                          <button
+                                            type="button"
+                                            disabled={isRetrying}
+                                            onClick={() => handleRetryOrderEmail(ord.order_ref, m.eventType)}
+                                            className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/25 text-[10px] font-bold"
+                                          >
+                                            {isRetrying ? '...' : 'Retry'}
+                                          </button>
+                                        )}
+                                    </span>
+                                  );
+                                })}
+                              </div>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => setSelectedOrderModal(ord)}
+                                onClick={() => openOrderModal(ord)}
                                 className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-500/40 text-slate-200 font-semibold flex items-center gap-1.5"
                               >
                                 <Eye className="w-3.5 h-3.5 text-cyan-400" />
                                 <span>Details</span>
                               </button>
+
+                              {ord.payment_status === 'paid' && (
+                                <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-1">
+                                  <select
+                                    value={statusDraftMap[ord.order_ref] ?? ord.status ?? 'confirmed'}
+                                    onChange={(e) =>
+                                      setStatusDraftMap((prev) => ({
+                                        ...prev,
+                                        [ord.order_ref]: e.target.value,
+                                      }))
+                                    }
+                                    aria-label={`Order status for ${ord.order_ref}`}
+                                    className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-[11px] text-white focus:outline-none focus:border-cyan-400"
+                                  >
+                                    <option value="confirmed">Confirmed</option>
+                                    <option value="processing">Processing</option>
+                                    <option value="shipped">Shipped</option>
+                                    <option value="delivered">Delivered</option>
+                                    <option value="cancelled">Issue / Cancelled</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={actionBusyRef === ord.order_ref}
+                                    onClick={() =>
+                                      handleUpdateOrderStatus(
+                                        ord.order_ref,
+                                        statusDraftMap[ord.order_ref] ?? ord.status ?? 'confirmed'
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded bg-cyan-500/20 border border-cyan-500/40 hover:bg-cyan-500/30 text-cyan-200 font-bold text-[11px]"
+                                  >
+                                    {actionBusyRef === ord.order_ref ? '...' : 'Update & Notify'}
+                                  </button>
+                                </div>
+                              )}
 
                               {ord.payment_status !== 'paid' && (
                                 <>
@@ -1314,6 +1586,15 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       </span>
                       <span
                         className={`px-2.5 py-1 rounded-lg border ${
+                          integrations?.supportEmail
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        Support: {integrations?.supportEmail || 'Set SUPPORT_EMAIL'}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border ${
                           integrations?.emailTestRecipientConfigured
                             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
@@ -1360,6 +1641,16 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                             >
                               {n.status}
                             </span>
+                            {(n.status === 'failed' || n.status === 'skipped_not_configured') && (
+                              <button
+                                type="button"
+                                disabled={retryingEmailKey === `${n.order_ref}:${n.event_type}`}
+                                onClick={() => handleRetryOrderEmail(n.order_ref, n.event_type)}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/25 font-bold text-[11px]"
+                              >
+                                {retryingEmailKey === `${n.order_ref}:${n.event_type}` ? 'Retrying...' : 'Retry'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -1910,6 +2201,135 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   Note: {selectedOrderModal.cj_payment_error || selectedOrderModal.cj_dispatch_error}
                 </p>
               )}
+            </div>
+
+            {/* Order Status & Customer Email Controls */}
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-cyan-400 font-bold uppercase tracking-wider text-[10px]">
+                  Order Status &amp; Customer Email Notifications
+                </p>
+                <span className="text-[11px] font-mono text-slate-400">
+                  Current: <strong className="text-white uppercase">{selectedOrderModal.status}</strong>
+                </span>
+              </div>
+
+              {selectedOrderModal.payment_status === 'paid' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] text-slate-400 mb-1">New Order Status</label>
+                    <select
+                      value={modalStatusDraft}
+                      onChange={(e) => setModalStatusDraft(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-cyan-400"
+                    >
+                      <option value="confirmed">Confirmed</option>
+                      <option value="processing">Processing</option>
+                      <option value="shipped">Shipped</option>
+                      <option value="delivered">Delivered</option>
+                      <option value="cancelled">Issue / Cancelled</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] text-slate-400 mb-1">Courier (Optional)</label>
+                    <input
+                      type="text"
+                      value={modalCourierInput}
+                      onChange={(e) => setModalCourierInput(e.target.value)}
+                      placeholder="e.g. DHL Express"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] text-slate-400 mb-1">Tracking # (Optional)</label>
+                    <input
+                      type="text"
+                      value={modalTrackingInput}
+                      onChange={(e) => setModalTrackingInput(e.target.value)}
+                      placeholder="Real tracking code"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="button"
+                      disabled={actionBusyRef === selectedOrderModal.order_ref}
+                      onClick={() =>
+                        handleUpdateOrderStatus(
+                          selectedOrderModal.order_ref,
+                          modalStatusDraft,
+                          modalTrackingInput,
+                          modalCourierInput
+                        )
+                      }
+                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      {actionBusyRef === selectedOrderModal.order_ref ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Mail className="w-3.5 h-3.5" />
+                      )}
+                      <span>Save &amp; Notify</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-300">
+                  Customer order lifecycle emails can only advance after Paystack payment verification succeeds.
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800/80">
+                {getOrderMilestoneEmails(selectedOrderModal).map((m) => {
+                  const isRetrying =
+                    retryingEmailKey === `${selectedOrderModal.order_ref}:${m.eventType}`;
+                  return (
+                    <div
+                      key={m.eventType}
+                      className="flex items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-white font-semibold truncate">{m.label}</p>
+                        <p className="text-[10px] text-slate-400 truncate" title={m.errorMessage || undefined}>
+                          {m.status === 'sent' && m.sentAt
+                            ? `Sent ${new Date(m.sentAt).toLocaleString()}`
+                            : m.errorMessage
+                              ? m.errorMessage
+                              : 'Not triggered yet'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${
+                            m.status === 'sent'
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                              : m.status === 'failed'
+                                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                : m.status === 'skipped_not_configured'
+                                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                  : 'bg-slate-950 border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {m.status === 'skipped_not_configured' ? 'Paused' : m.status}
+                        </span>
+                        {(m.status === 'failed' || m.status === 'skipped_not_configured') &&
+                          m.eligible && (
+                            <button
+                              type="button"
+                              disabled={isRetrying}
+                              onClick={() =>
+                                handleRetryOrderEmail(selectedOrderModal.order_ref, m.eventType)
+                              }
+                              className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/30 text-[10px] font-bold"
+                            >
+                              {isRetrying ? '...' : 'Retry'}
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

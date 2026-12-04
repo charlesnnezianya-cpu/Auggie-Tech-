@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS variant_id TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS variant_sku TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS variant_name TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS product_image TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT 'USD' NOT NULL;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS usd_display_price NUMERIC(12, 2);
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS original_usd_price NUMERIC(12, 2);

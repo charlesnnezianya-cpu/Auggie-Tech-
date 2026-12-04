@@ -63,6 +63,7 @@ export interface OrderRecord {
   country_code?: string;
   postal_code: string;
   product_name: string;
+  product_image?: string | null;
   cj_product_id?: string | null;
   variant_id?: string | null;
   variant_sku?: string | null;
@@ -434,6 +435,7 @@ export async function checkSupabaseHealth(): Promise<{
       'variant_id',
       'variant_sku',
       'variant_name',
+      'product_image',
       'currency',
       'usd_display_price',
       'original_usd_price',
@@ -697,6 +699,7 @@ function hydrateOrderRecord(raw: OrderRecord): OrderRecord {
   const pricingMeta = (payload._auggieMeta || {}) as Record<string, any>;
   return {
     ...raw,
+    product_image: raw.product_image ?? pricingMeta.product_image ?? null,
     usd_display_price: raw.usd_display_price ?? pricingMeta.usd_display_price ?? null,
     original_usd_price: raw.original_usd_price ?? pricingMeta.original_usd_price ?? null,
     ngn_payment_amount: raw.ngn_payment_amount ?? pricingMeta.ngn_payment_amount ?? null,
@@ -1140,6 +1143,7 @@ function attachOrderMetaToCjPayload(record: OrderRecord): Record<string, unknown
       ? { ...record.prepared_cj_payload }
       : {};
   base._auggieMeta = {
+    product_image: record.product_image ?? null,
     usd_display_price: record.usd_display_price ?? null,
     original_usd_price: record.original_usd_price ?? null,
     ngn_payment_amount: record.ngn_payment_amount ?? null,
@@ -1415,12 +1419,18 @@ export async function updateOrderRecord(orderRef: string, patch: Partial<OrderRe
         return hydrated;
       }
       if (error) {
+        if (isSupabaseAuthErrorMessage(error.message) || /row-level security/i.test(error.message)) {
+          const friendly = formatSupabaseErrorMessage(error.message, 'Failed updating order in Supabase');
+          console.error('[Store] Supabase orders update auth error:', friendly);
+          throw new Error(friendly);
+        }
         const missingCol = extractMissingColumnName(error.message);
         if (missingCol && Object.prototype.hasOwnProperty.call(updatePayload, missingCol)) {
           delete updatePayload[missingCol];
           if (Object.keys(updatePayload).length === 0) break;
           continue;
         }
+        console.error('[Store] Supabase orders update warning:', error.message);
       }
       break;
     }
@@ -1446,14 +1456,15 @@ export async function hasNotificationBeenSent(
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
-      const { data } = await sb
+      const { data, error } = await sb
         .from('order_notifications')
         .select('id, status')
         .ilike('order_ref', cleanRef)
         .eq('event_type', eventType)
         .eq('status', 'sent')
+        .limit(1)
         .maybeSingle();
-      if (data) return true;
+      if (!error && data) return true;
     } catch {
       // ignore
     }
@@ -1463,21 +1474,33 @@ export async function hasNotificationBeenSent(
 }
 
 export async function recordNotificationLog(entry: NotificationLogRecord): Promise<void> {
+  const normalizedEntry: NotificationLogRecord = {
+    ...entry,
+    order_ref: entry.order_ref.trim().toUpperCase(),
+  };
+
   const state = loadLocalState();
   const existingIdx = state.notifications.findIndex(
-    (n) => n.order_ref.toUpperCase() === entry.order_ref.toUpperCase() && n.event_type === entry.event_type
+    (n) =>
+      n.order_ref.toUpperCase() === normalizedEntry.order_ref &&
+      n.event_type === normalizedEntry.event_type
   );
   if (existingIdx >= 0) {
-    state.notifications[existingIdx] = entry;
+    state.notifications[existingIdx] = normalizedEntry;
   } else {
-    state.notifications.unshift(entry);
+    state.notifications.unshift(normalizedEntry);
   }
   saveLocalState(state);
 
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
-      await sb.from('order_notifications').upsert(entry, { onConflict: 'order_ref,event_type' });
+      const { error } = await sb
+        .from('order_notifications')
+        .upsert(normalizedEntry, { onConflict: 'order_ref,event_type' });
+      if (error) {
+        console.warn('[Store] Supabase notification log warning:', error.message);
+      }
     } catch (err) {
       console.warn('[Store] Supabase notification log warning:', err);
     }
@@ -1492,7 +1515,7 @@ export async function listNotificationsAdmin(): Promise<NotificationLogRecord[]>
         .from('order_notifications')
         .select('*')
         .order('sent_at', { ascending: false })
-        .limit(100);
+        .limit(200);
       if (!error && Array.isArray(data)) {
         return data as NotificationLogRecord[];
       }
