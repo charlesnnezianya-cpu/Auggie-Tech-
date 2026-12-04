@@ -217,6 +217,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [modalCourierInput, setModalCourierInput] = useState<string>('');
   const [modalTrackingInput, setModalTrackingInput] = useState<string>('');
   const [retryingEmailKey, setRetryingEmailKey] = useState<string | null>(null);
+  const [runningCjVerify, setRunningCjVerify] = useState(false);
+  const [cjVerifyReport, setCjVerifyReport] = useState<any | null>(null);
   const [browserAlertPerm, setBrowserAlertPerm] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
   );
@@ -494,6 +496,38 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setFeedbackMsg({ type: 'error', text: err.message || 'Unable to send test email.' });
     } finally {
       setSendingTestEmail(false);
+    }
+  };
+
+  const handleRunSafeCjVerify = async () => {
+    if (!adminToken) return;
+    setRunningCjVerify(true);
+    setFeedbackMsg(null);
+    try {
+      const res = await safeFetchJson<any>('/api/admin/cj/verify', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok || !res.data) {
+        throw new Error(res.error || 'Failed running safe CJ verification.');
+      }
+      setCjVerifyReport(res.data);
+      const checks = res.data.checks;
+      const allOk =
+        checks?.authentication?.ok &&
+        checks?.productLookup?.ok &&
+        checks?.freightNigeria?.ok &&
+        checks?.walletReadOnly?.ok &&
+        checks?.orderSubmissionDryRun?.ok;
+      setFeedbackMsg({
+        type: allOk ? 'success' : 'error',
+        text: allOk
+          ? 'Safe non-purchasing CJ verification passed (zero orders placed, zero balance spent).'
+          : 'CJ verification completed with warnings — check the diagnostics details below.',
+      });
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Unable to run CJ verification.' });
+    } finally {
+      setRunningCjVerify(false);
     }
   };
 
@@ -1453,9 +1487,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       </p>
                     </div>
                     <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
-                      <p className="font-bold text-white">2. Option A Auto / Option B Manual Pay</p>
+                      <p className="font-bold text-white">2. Option B Manual Supplier Payment</p>
                       <p className="text-[11px] text-slate-400 leading-relaxed">
-                        When your CJ Wallet USD balance covers supplier cost + shipping, <span className="text-emerald-300 font-semibold">payBalance</span> settles automatically. Otherwise, orders stay clearly marked <span className="text-amber-300 font-semibold">Awaiting Supplier Payment</span> for one-click wallet settlement once funded or approval in CJ portal.
+                        With <span className="text-white font-mono">payType: 3</span> active, Auggie Tech creates the unpaid CJ order without deducting your CJ Wallet. Pay manually via <span className="text-indigo-300 font-semibold">Open CJ to Pay</span> and click <span className="text-emerald-300 font-semibold">Verify Manual Payment</span> to sync status.
                       </p>
                     </div>
                     <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-1.5">
@@ -2167,66 +2201,143 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
             {/* PRODUCT TAB */}
             {activeTab === 'product' && (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
-                {cjProduct ? (
-                  <>
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
-                      <div>
-                        <span className="text-[11px] font-mono text-cyan-400 font-bold">
-                          CJ PID: {cjProduct.pid} · SKU: {cjProduct.sku}
-                        </span>
-                        <h3 className="text-base font-bold text-white mt-1">{cjProduct.name}</h3>
-                      </div>
-                      <span className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-mono font-bold shrink-0">
-                        Total Stock: {cjProduct.totalStock.toLocaleString()}
-                      </span>
-                    </div>
-
-                    <div className="space-y-2.5">
-                      <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                        Synced CJ Variants & Supplier Costs
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Safe Non-Purchasing CJdropshipping Verification</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Tests live <span className="font-mono text-slate-200">CJ_API_KEY</span> authentication, SKU{' '}
+                        <span className="font-mono text-cyan-300">{integrations?.cjProductSku || 'CJCD167028701AZ'}</span>{' '}
+                        lookup, stock, shipping quotes, wallet balance, and dry-run order payload without creating any order or spending funds.
                       </p>
-                      {cjProduct.variants.map((v) => (
-                        <div
-                          key={v.vid}
-                          className="flex items-center justify-between gap-4 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            {v.image && (
-                              <img
-                                src={v.image}
-                                alt={v.variantKey}
-                                onError={(e) => {
-                                  const fallback = '/src/assets/images/fd308_front_hardware_1796218535443.jpg';
-                                  if (e.currentTarget.getAttribute('src') !== fallback) {
-                                    e.currentTarget.src = fallback;
-                                  }
-                                }}
-                                className="w-11 h-11 rounded-lg object-cover border border-slate-800 shrink-0"
-                              />
-                            )}
-                            <div className="min-w-0">
-                              <p className="text-white font-bold truncate">{v.variantKey}</p>
-                              <p className="text-slate-400 font-mono truncate">
-                                SKU: {v.sku} · VID: {v.vid}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={runningCjVerify}
+                      onClick={handleRunSafeCjVerify}
+                      className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-2 shrink-0"
+                    >
+                      {runningCjVerify ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Run Safe CJ Verification</span>
+                    </button>
+                  </div>
+
+                  {cjVerifyReport && (
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                          SKU: {cjVerifyReport.config?.cjProductSku} (
+                          {cjVerifyReport.config?.matchesExpectedSku ? 'Matches CJCD167028701AZ' : 'Custom SKU'})
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
+                          payType: {cjVerifyReport.config?.cjPayType} (Option B Manual)
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                          Orders Placed: 0 · Funds Spent: $0.00
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {[
+                          { label: '1. CJ Authentication', item: cjVerifyReport.checks?.authentication },
+                          { label: '2. Product & Variants', item: cjVerifyReport.checks?.productLookup },
+                          { label: '3. Nigeria Shipping Quote', item: cjVerifyReport.checks?.freightNigeria },
+                          { label: '4. Intl Shipping Quote', item: cjVerifyReport.checks?.freightInternational },
+                          { label: '5. Wallet Read-Only', item: cjVerifyReport.checks?.walletReadOnly },
+                          { label: '6. Order Payload Dry-Run', item: cjVerifyReport.checks?.orderSubmissionDryRun },
+                        ].map((row) => (
+                          <div
+                            key={row.label}
+                            className={`p-3 rounded-lg border ${
+                              row.item?.ok
+                                ? 'bg-emerald-500/5 border-emerald-500/30'
+                                : 'bg-rose-500/5 border-rose-500/30'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-bold text-white">{row.label}</span>
+                              <span
+                                className={`text-[10px] font-mono font-bold uppercase ${
+                                  row.item?.ok ? 'text-emerald-300' : 'text-rose-300'
+                                }`}
+                              >
+                                {row.item?.ok ? 'PASS' : 'FAIL'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-snug">{row.item?.message}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+                  {cjProduct ? (
+                    <>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+                        <div>
+                          <span className="text-[11px] font-mono text-cyan-400 font-bold">
+                            CJ PID: {cjProduct.pid} · SKU: {cjProduct.sku}
+                          </span>
+                          <h3 className="text-base font-bold text-white mt-1">{cjProduct.name}</h3>
+                        </div>
+                        <span className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-mono font-bold shrink-0">
+                          Total Stock: {cjProduct.totalStock.toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                          Synced CJ Variants & Supplier Costs
+                        </p>
+                        {cjProduct.variants.map((v) => (
+                          <div
+                            key={v.vid}
+                            className="flex items-center justify-between gap-4 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              {v.image && (
+                                <img
+                                  src={v.image}
+                                  alt={v.variantKey}
+                                  onError={(e) => {
+                                    const fallback = '/src/assets/images/fd308_front_hardware_1796218535443.jpg';
+                                    if (e.currentTarget.getAttribute('src') !== fallback) {
+                                      e.currentTarget.src = fallback;
+                                    }
+                                  }}
+                                  className="w-11 h-11 rounded-lg object-cover border border-slate-800 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-white font-bold truncate">{v.variantKey}</p>
+                                <p className="text-slate-400 font-mono truncate">
+                                  SKU: {v.sku} · VID: {v.vid}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="text-right font-mono shrink-0">
+                              <p className="text-cyan-400 font-bold">
+                                Cost: ${v.supplierPriceUsd.toFixed(2)}
                               </p>
+                              <p className="text-slate-300">Stock: {v.stock.toLocaleString()}</p>
                             </div>
                           </div>
-                          <div className="text-right font-mono shrink-0">
-                            <p className="text-cyan-400 font-bold">
-                              Cost: ${v.supplierPriceUsd.toFixed(2)}
-                            </p>
-                            <p className="text-slate-300">Stock: {v.stock.toLocaleString()}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-sm text-slate-400">
-                    Connect `CJ_API_KEY` on the server to sync live CJ product details.
-                  </p>
-                )}
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-400">
+                      Connect `CJ_API_KEY` on the server to sync live CJ product details.
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </div>

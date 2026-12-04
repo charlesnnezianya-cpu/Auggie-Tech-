@@ -1,7 +1,8 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { cjClient, TARGET_CJ_PRODUCT_SKU } from './cjClient.js';
+import { cjClient, getTargetCjProductSku, TARGET_CJ_PRODUCT_SKU } from './cjClient.js';
 import { paystackClient } from './paystackClient.js';
+import { getLiveGoogleExchangeRates, LiveFxSnapshot, roundNgnCustomerPrice } from './fxService.js';
 import {
   getPricingConfig,
   toPublicPricing,
@@ -105,16 +106,36 @@ function deriveSupplierPaymentStatusFromCjStatus(
   currentStatus?: SupplierPaymentStatus | null
 ): SupplierPaymentStatus {
   const upper = (cjStatus || '').toUpperCase();
+  if (upper === 'PAID') {
+    return 'supplier_payment_confirmed';
+  }
   if (upper === 'DELIVERED' || upper === 'COMPLETE' || upper === 'COMPLETED' || upper === 'SIGNED' || upper === 'SHIPPED' || upper === 'IN_TRANSIT' || upper === 'DISPATCHED') {
     return currentStatus === 'supplier_payment_confirmed' ? 'supplier_payment_confirmed' : 'supplier_order_processing';
   }
-  if (upper === 'PAID' || upper === 'UNSHIPPED' || upper === 'PROCESSING' || upper === 'IN_WAREHOUSE') {
+  if (upper === 'UNSHIPPED' || upper === 'PROCESSING' || upper === 'IN_WAREHOUSE') {
     return currentStatus === 'supplier_payment_confirmed' ? 'supplier_payment_confirmed' : 'supplier_order_processing';
   }
   if (upper === 'CANCELLED' || upper === 'CANCELED') {
     return 'supplier_payment_failed';
   }
   return currentStatus || 'awaiting_supplier_payment';
+}
+
+function isCjPaidOrProcessingStatus(cjStatus: string): boolean {
+  const upper = (cjStatus || '').toUpperCase();
+  return [
+    'PAID',
+    'UNSHIPPED',
+    'PROCESSING',
+    'IN_WAREHOUSE',
+    'SHIPPED',
+    'IN_TRANSIT',
+    'DISPATCHED',
+    'DELIVERED',
+    'COMPLETE',
+    'COMPLETED',
+    'SIGNED',
+  ].includes(upper);
 }
 
 function computeOrderKpiStats(
@@ -158,6 +179,51 @@ function computeOrderKpiStats(
   };
 }
 
+async function getLiveSyncedPricingConfig(options?: {
+  forceFxRefresh?: boolean;
+  syncNgnPrice?: boolean;
+}): Promise<{ pricing: PricingConfig; fxSnapshot: LiveFxSnapshot | null }> {
+  const base = await getPricingConfig();
+  const fxSnapshot = await withTimeout(
+    getLiveGoogleExchangeRates(Boolean(options?.forceFxRefresh)).catch(() => null),
+    3000,
+    null
+  );
+
+  if (!fxSnapshot) {
+    return { pricing: base, fxSnapshot: null };
+  }
+
+  const updatedCurrencies = base.currencies.map((c) => {
+    const liveRate = fxSnapshot.rates[c.code];
+    if (liveRate && liveRate > 0 && (fxSnapshot.source !== 'fallback' || c.exchangeRateFromUsd === 1600)) {
+      return { ...c, exchangeRateFromUsd: liveRate };
+    }
+    return c;
+  });
+
+  const ngnRate = updatedCurrencies.find((c) => c.code === 'NGN')?.exchangeRateFromUsd || fxSnapshot.rates.NGN;
+  const shouldSyncNgn =
+    Boolean(options?.syncNgnPrice) || Boolean(base.autoSyncNgnFromFx && fxSnapshot.source !== 'fallback');
+  const nextNgnAmount = shouldSyncNgn
+    ? roundNgnCustomerPrice((base.displayPriceUsd || 37) * ngnRate)
+    : base.ngnPaymentAmount;
+
+  const syncedCurrencies = updatedCurrencies.map((c) =>
+    c.code === 'NGN' ? { ...c, customSellingPrice: nextNgnAmount } : c
+  );
+
+  const synced: PricingConfig = {
+    ...base,
+    ngnPaymentAmount: nextNgnAmount,
+    fxSource: fxSnapshot.source,
+    fxLastSyncedAt: fxSnapshot.fetchedAt,
+    currencies: syncedCurrencies,
+  };
+
+  return { pricing: synced, fxSnapshot };
+}
+
 function computeCurrencySellingPrice(
   baseUsd: number | null,
   currencyCode: SupportedCurrency,
@@ -180,7 +246,7 @@ function computeCurrencySellingPrice(
     ) {
       return Math.round(ngnEntry.customSellingPrice);
     }
-    return 44000;
+    return 50000;
   }
 
   if (currencyCode === 'USD') {
@@ -226,8 +292,8 @@ function mapCjStatusToLocal(cjStatus: string, hasTracking: boolean): string {
   if (upper === 'DELIVERED' || upper === 'COMPLETE' || upper === 'COMPLETED' || upper === 'SIGNED') {
     return 'delivered';
   }
-  if ((upper === 'SHIPPED' || upper === 'IN_TRANSIT' || upper === 'DISPATCHED') && hasTracking) {
-    return 'shipped';
+  if (upper === 'SHIPPED' || upper === 'IN_TRANSIT' || upper === 'DISPATCHED') {
+    return hasTracking ? 'shipped' : 'processing';
   }
   if (upper === 'CANCELLED' || upper === 'CANCELED') {
     return 'cancelled';
@@ -281,7 +347,7 @@ async function buildAuthoritativeOrderDraft(
     : 'NGN';
   const idempotencyKey = body.idempotencyKey ? String(body.idempotencyKey).trim() : null;
 
-  const pricing = await getPricingConfig();
+  const { pricing } = await getLiveSyncedPricingConfig();
   const unitPrice = computeCurrencySellingPrice(pricing.baseSellingPriceUsd, currency, pricing);
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
     return {
@@ -367,7 +433,7 @@ async function buildAuthoritativeOrderDraft(
       : `AUG-${crypto.randomInt(100000, 999999)}`;
 
   const now = new Date().toISOString();
-  const preparedCjPayload = {
+  const preparedCjPayload = cjClient.buildCreateOrderV3Payload({
     orderNumber: orderRef,
     shippingCustomerName: customerName,
     receiverName: customerName,
@@ -381,16 +447,12 @@ async function buildAuthoritativeOrderDraft(
     shippingZip: postalCode,
     shippingPhone: phone,
     email,
-    products: [
-      {
-        vid: variantId || undefined,
-        sku: variantSku || TARGET_CJ_PRODUCT_SKU,
-        productName,
-        quantity,
-        unitPrice: supplierCostUsd,
-      },
-    ],
-  };
+    productName,
+    quantity,
+    unitPrice: supplierCostUsd,
+    vid: variantId || '',
+    sku: variantSku || getTargetCjProductSku(),
+  });
 
   const record: OrderRecord = {
     order_ref: orderRef,
@@ -528,13 +590,14 @@ async function executeDispatchOrderRecordToCj(
   }
 
   // Resolve valid CJ variant ID (vid)
+  const targetSku = getTargetCjProductSku();
   let vid = order.variant_id ? String(order.variant_id).trim() : '';
-  let sku = order.variant_sku ? String(order.variant_sku).trim() : TARGET_CJ_PRODUCT_SKU;
+  let sku = order.variant_sku ? String(order.variant_sku).trim() : targetSku;
   let supplierPriceUsd = order.supplier_cost_usd || 15.77;
 
   if (!vid) {
     try {
-      const prod = await cjClient.getProductDetails(TARGET_CJ_PRODUCT_SKU);
+      const prod = await cjClient.getProductDetails(targetSku);
       if (prod.variants.length > 0) {
         vid = prod.variants[0].vid;
         sku = prod.variants[0].sku || sku;
@@ -632,7 +695,7 @@ async function executeDispatchOrderRecordToCj(
       metadata: { orderRef: order.order_ref, cjOrderId: cjRes.cjOrderId, supplierDueUsd },
     });
 
-    const cjPayType = Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3;
+    const cjPayType = cjClient.getConfiguredPayType();
     if (cjPayType !== 2) {
       await createAdminNotification({
         notificationKey: `awaiting_supplier_payment:${order.order_ref}:${cjRes.cjOrderId}`,
@@ -1114,8 +1177,8 @@ async function executeFinalizeVerifiedPaystackOrder(
       const displayTotal =
         typeof orderToReturn.usd_display_price === 'number' && orderToReturn.usd_display_price > 0
           ? `$${(orderToReturn.usd_display_price * orderToReturn.quantity).toFixed(2)}`
-          : '$31.50';
-      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 44000).toLocaleString('en-US')}`;
+          : '$37.00';
+      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 50000).toLocaleString('en-US')}`;
 
       await createAdminNotification({
         notificationKey: `new_paid_order:${orderToReturn.order_ref}`,
@@ -1164,7 +1227,7 @@ async function executeFinalizeVerifiedPaystackOrder(
         const dispatchRes = await dispatchOrderRecordToCj(orderToReturn);
         if (dispatchRes.success && dispatchRes.order) {
           orderToReturn = dispatchRes.order;
-          const cjPayType = Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3;
+          const cjPayType = cjClient.getConfiguredPayType();
           if (cjPayType === 2) {
             const autoPay = await settleCjSupplierPayment(orderToReturn.order_ref, { trigger: 'auto' });
             if (autoPay.order) {
@@ -1411,20 +1474,28 @@ export function createApiApp(): Express {
         }
 
         const effectiveTracking = trackNumber || order.tracking_number || '';
+        const cjTrackUrl = cjClient.extractTrackingUrlFromData(params);
         const nextStatus = mapCjStatusToLocal(cjStatus, Boolean(effectiveTracking));
         const trackingUrl = effectiveTracking
-          ? buildTrackingUrl(effectiveTracking, order.tracking_url)
-          : order.tracking_url || null;
+          ? buildTrackingUrl(effectiveTracking, cjTrackUrl || order.tracking_url)
+          : cjTrackUrl || order.tracking_url || null;
         const nextSupplierPayStatus = deriveSupplierPaymentStatusFromCjStatus(
           cjStatus,
           order.cj_payment_status
         );
+        const cjPaidConfirmed = isCjPaidOrProcessingStatus(cjStatus);
 
         const updated = await updateOrderRecord(order.order_ref, {
           status: nextStatus,
           cj_order_id: cjOrderId || order.cj_order_id || null,
           cj_order_status: cjStatus || order.cj_order_status || null,
           cj_payment_status: nextSupplierPayStatus,
+          ...(cjPaidConfirmed
+            ? {
+                cj_paid_at: order.cj_paid_at || new Date().toISOString(),
+                cj_payment_error: null,
+              }
+            : {}),
           tracking_number: effectiveTracking || null,
           tracking_url: trackingUrl,
           logistic_name: logisticName || order.logistic_name || null,
@@ -1528,7 +1599,7 @@ export function createApiApp(): Express {
         return res.json({ configured: false, product: null });
       }
       const force = req.query.refresh === '1';
-      const adminProduct = await cjClient.getProductDetails(TARGET_CJ_PRODUCT_SKU, force);
+      const adminProduct = await cjClient.getProductDetails(getTargetCjProductSku(), force);
       return res.json({
         configured: true,
         product: cjClient.toPublicProduct(adminProduct),
@@ -1556,7 +1627,7 @@ export function createApiApp(): Express {
         ? (rawCurrency as SupportedCurrency)
         : 'NGN';
 
-      const pricing = await getPricingConfig();
+      const { pricing } = await getLiveSyncedPricingConfig();
       const isNigeria = countryCode === 'NG';
       const flatUsd = isNigeria ? pricing.nigeriaShippingFeeUsd : pricing.internationalShippingFeeUsd;
 
@@ -1620,8 +1691,8 @@ export function createApiApp(): Express {
 
   app.get('/api/pricing/public', async (_req: Request, res: Response) => {
     try {
-      const pricing = await getPricingConfig();
-      return res.json({ pricing: toPublicPricing(pricing) });
+      const { pricing, fxSnapshot } = await getLiveSyncedPricingConfig();
+      return res.json({ pricing: toPublicPricing(pricing), fxRates: fxSnapshot });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to load pricing settings' });
     }
@@ -1937,20 +2008,28 @@ export function createApiApp(): Express {
       if (cjClient.hasApiKey() && order.cj_order_id) {
         try {
           const detail = await cjClient.getOrderDetail(order.cj_order_id);
-          if (detail?.code === 200 && detail?.data) {
+          if (detail && (detail.code === 200 || detail.code === '200') && detail.result !== false && detail.data) {
             const cjTrack = cjClient.extractTrackingNumberFromData(detail.data);
+            const cjTrackUrl = cjClient.extractTrackingUrlFromData(detail.data);
             const cjStatus = detail.data.orderStatus ? String(detail.data.orderStatus).trim() : '';
             const cjLogistic = detail.data.logisticName ? String(detail.data.logisticName).trim() : '';
 
             if (cjTrack || cjStatus) {
               const nextStatus = mapCjStatusToLocal(cjStatus, Boolean(cjTrack || order.tracking_number));
               const trackNum = cjTrack || order.tracking_number || null;
+              const cjPaidConfirmed = isCjPaidOrProcessingStatus(cjStatus);
               const updated = await updateOrderRecord(order.order_ref, {
                 status: nextStatus,
                 cj_order_status: cjStatus || order.cj_order_status || null,
                 cj_payment_status: deriveSupplierPaymentStatusFromCjStatus(cjStatus, order.cj_payment_status),
+                ...(cjPaidConfirmed
+                  ? {
+                      cj_paid_at: order.cj_paid_at || new Date().toISOString(),
+                      cj_payment_error: null,
+                    }
+                  : {}),
                 tracking_number: trackNum,
-                tracking_url: trackNum ? buildTrackingUrl(trackNum, order.tracking_url) : order.tracking_url || null,
+                tracking_url: trackNum ? buildTrackingUrl(trackNum, cjTrackUrl || order.tracking_url) : cjTrackUrl || order.tracking_url || null,
                 logistic_name: cjLogistic || order.logistic_name || null,
               });
               if (updated) {
@@ -1959,6 +2038,8 @@ export function createApiApp(): Express {
                   await sendOrderLifecycleEmail(updated, 'order_delivered');
                 } else if (nextStatus === 'shipped' && updated.tracking_number) {
                   await sendOrderLifecycleEmail(updated, 'order_shipped');
+                } else if (nextStatus === 'processing') {
+                  await sendOrderLifecycleEmail(updated, 'order_processing');
                 }
               }
             }
@@ -2072,7 +2153,7 @@ export function createApiApp(): Express {
   app.post('/api/cj/order', requireAdmin, async (req: Request, res: Response) => {
     try {
       if (!cjClient.hasApiKey()) {
-        return res.json({
+        return res.status(503).json({
           success: false,
           cjConfigured: false,
           message: 'CJ_API_KEY environment variable is not configured.',
@@ -2080,41 +2161,108 @@ export function createApiApp(): Express {
       }
 
       const orderData = req.body || {};
+      const orderNumber = String(orderData.orderNumber || orderData.orderRef || '').trim();
       const vid = orderData.vid ? String(orderData.vid).trim() : '';
-      if (!vid) {
+      const receiverName = String(
+        orderData.shippingCustomerName || orderData.receiverName || orderData.customerName || ''
+      ).trim();
+      const shippingPhone = String(orderData.shippingPhone || orderData.phone || '').trim();
+      const shippingAddress = String(orderData.shippingAddress || orderData.address || '').trim();
+      const shippingCity = String(orderData.shippingCity || orderData.city || '').trim();
+      const shippingProvince = String(orderData.shippingProvince || orderData.state || '').trim();
+      const shippingCountryCode = String(orderData.shippingCountryCode || orderData.countryCode || '')
+        .trim()
+        .toUpperCase();
+      const shippingZip = String(orderData.shippingZip || orderData.postalCode || '').trim();
+      const quantity = Math.floor(Number(orderData.quantity) || 0);
+
+      if (
+        !orderNumber ||
+        !vid ||
+        !receiverName ||
+        !shippingPhone ||
+        !shippingAddress ||
+        !shippingCity ||
+        !shippingProvince ||
+        !shippingCountryCode ||
+        !shippingZip ||
+        quantity < 1
+      ) {
         return res.status(400).json({
           success: false,
-          error: 'A valid CJ variant ID (vid) is required for order creation.',
+          error:
+            'Missing required CJ order fields (orderNumber, vid, quantity, receiverName, shippingPhone, shippingAddress, shippingCity, shippingProvince, shippingCountryCode, shippingZip).',
         });
       }
 
+      const existingOrder = await getOrderByRef(orderNumber);
+      if (existingOrder) {
+        if (existingOrder.cj_order_id) {
+          return res.json({
+            success: true,
+            alreadyDispatched: true,
+            cjConfigured: true,
+            cjOrderId: existingOrder.cj_order_id,
+            data: {
+              success: true,
+              cjOrderId: existingOrder.cj_order_id,
+              orderNumber: existingOrder.order_ref,
+            },
+          });
+        }
+        if (existingOrder.payment_mode === 'test' && orderData.allowTestMode !== true) {
+          return res.status(400).json({
+            success: false,
+            error:
+              'Order was placed in Paystack Test Mode. Real CJdropshipping order creation is blocked.',
+          });
+        }
+      }
+
       const cjResult = await cjClient.createOrder({
-        orderNumber: orderData.orderNumber || orderData.orderRef,
-        shippingCustomerName: orderData.shippingCustomerName || orderData.receiverName || orderData.customerName,
-        receiverName: orderData.receiverName || orderData.customerName,
-        shippingPhone: orderData.shippingPhone || orderData.phone,
-        shippingAddress: orderData.shippingAddress || orderData.address,
-        shippingCity: orderData.shippingCity || orderData.city,
-        shippingProvince: orderData.shippingProvince || orderData.state,
-        shippingCountryCode: orderData.shippingCountryCode || orderData.countryCode || 'US',
-        shippingCountry: orderData.shippingCountry || orderData.country || 'United States',
-        fromCountryCode: orderData.fromCountryCode || 'CN',
-        logisticName: orderData.logisticName || 'CJ Packet Ordinary',
-        shippingZip: orderData.shippingZip || orderData.postalCode,
-        email: orderData.email,
-        productName: orderData.productName,
-        quantity: Number(orderData.quantity) || 1,
+        orderNumber,
+        shippingCustomerName: receiverName,
+        receiverName,
+        shippingPhone,
+        shippingAddress,
+        shippingCity,
+        shippingProvince,
+        shippingCountryCode,
+        shippingCountry: String(orderData.shippingCountry || orderData.country || shippingCountryCode).trim(),
+        fromCountryCode: String(orderData.fromCountryCode || 'CN').trim().toUpperCase(),
+        logisticName: String(orderData.logisticName || 'CJ Packet Ordinary').trim(),
+        shippingZip,
+        email: orderData.email ? String(orderData.email).trim().toLowerCase() : '',
+        productName: String(orderData.productName || '3-in-1 Magnetic Wireless Charging Station').trim(),
+        quantity,
         unitPrice: Number(orderData.unitPrice) || 0,
         vid,
-        sku: orderData.sku || TARGET_CJ_PRODUCT_SKU,
+        sku: orderData.sku ? String(orderData.sku).trim() : getTargetCjProductSku(),
       });
 
       if (!cjResult.success) {
+        if (existingOrder) {
+          await updateOrderRecord(existingOrder.order_ref, {
+            cj_dispatch_error: cjResult.message || 'CJdropshipping rejected order creation',
+          });
+        }
         return res.status(400).json({
           success: false,
           cjConfigured: true,
           error: cjResult.message || 'CJdropshipping rejected order creation',
           data: cjResult,
+        });
+      }
+
+      if (existingOrder && cjResult.cjOrderId) {
+        await updateOrderRecord(existingOrder.order_ref, {
+          cj_order_id: cjResult.cjOrderId,
+          cj_order_status: 'CREATED',
+          cj_payment_status: 'awaiting_supplier_payment',
+          status: 'confirmed',
+          cj_dispatched_at: new Date().toISOString(),
+          cj_dispatch_error: null,
+          cj_payment_error: null,
         });
       }
 
@@ -2174,7 +2322,8 @@ export function createApiApp(): Express {
 
   app.get('/api/admin/dashboard', requireAdmin, async (req: Request, res: Response) => {
     try {
-      const pricing = await getPricingConfig();
+      const forceRefresh = req.query.refresh === '1';
+      const { pricing, fxSnapshot } = await getLiveSyncedPricingConfig({ forceFxRefresh: forceRefresh });
       let cjProduct = null;
       let cjNigeriaFreight: any[] = [];
       let cjIntlFreight: any[] = [];
@@ -2183,7 +2332,7 @@ export function createApiApp(): Express {
 
       if (cjClient.hasApiKey()) {
         try {
-          cjProduct = await cjClient.getProductDetails(TARGET_CJ_PRODUCT_SKU);
+          cjProduct = await cjClient.getProductDetails(getTargetCjProductSku(), forceRefresh);
           cjAuthenticated = true;
           const defaultVid = cjProduct?.variants?.[0]?.vid;
           if (defaultVid) {
@@ -2199,7 +2348,7 @@ export function createApiApp(): Express {
       }
 
       const emailStatus = getEmailProviderStatus();
-      const forceEmailRefresh = req.query.refresh === '1';
+      const forceEmailRefresh = forceRefresh;
 
       const [
         orders,
@@ -2257,6 +2406,7 @@ export function createApiApp(): Express {
 
       return res.json({
         pricing,
+        fxRates: fxSnapshot,
         cjProduct,
         cjNigeriaFreight,
         cjIntlFreight,
@@ -2272,7 +2422,8 @@ export function createApiApp(): Express {
           cjAuthenticated: cjClient.hasApiKey() ? cjAuthenticated : false,
           cjAuthError,
           cjBalanceError,
-          cjPayType: Number((process.env.CJ_PAY_TYPE || '').trim()) === 2 ? 2 : 3,
+          cjPayType: cjClient.getConfiguredPayType(),
+          cjProductSku: getTargetCjProductSku(),
           supabaseAdminConfigured: supabaseHealth.configured,
           supabaseSchemaReady: supabaseHealth.schemaReady,
           supabaseAuthError: supabaseHealth.authError,
@@ -2368,12 +2519,31 @@ export function createApiApp(): Express {
     }
   });
 
+  app.post('/api/admin/pricing/refresh-fx', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const syncNgnPrice = Boolean(req.body?.syncNgnPrice === true);
+      const { pricing, fxSnapshot } = await getLiveSyncedPricingConfig({
+        forceFxRefresh: true,
+        syncNgnPrice,
+      });
+      const updated = await updatePricingConfig({
+        ngnPaymentAmount: pricing.ngnPaymentAmount,
+        fxSource: fxSnapshot?.source || pricing.fxSource,
+        fxLastSyncedAt: fxSnapshot?.fetchedAt || pricing.fxLastSyncedAt,
+        currencies: pricing.currencies,
+      });
+      return res.json({ pricing: updated, fxRates: fxSnapshot });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed refreshing Google exchange rates.' });
+    }
+  });
+
   app.put('/api/admin/pricing', requireAdmin, async (req: Request, res: Response) => {
     try {
       const body = req.body || {};
       const parsedDisplayUsd = Number(body.displayPriceUsd ?? body.baseSellingPriceUsd);
       const parsedOriginalUsd = Number(body.originalDisplayPriceUsd);
-      const parsedNgnAmount = Number(
+      let parsedNgnAmount = Number(
         body.ngnPaymentAmount ??
           (Array.isArray(body.currencies)
             ? body.currencies.find((c: any) => c?.code === 'NGN')?.customSellingPrice
@@ -2390,17 +2560,50 @@ export function createApiApp(): Express {
         return res.status(400).json({ error: 'Paystack payment amount (NGN) must be greater than zero.' });
       }
 
+      if (body.syncNgnFromFx === true && Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0) {
+        const ngnRateFromBody = Array.isArray(body.currencies)
+          ? Number(body.currencies.find((c: any) => c?.code === 'NGN')?.exchangeRateFromUsd || 0)
+          : 0;
+        const fx = ngnRateFromBody > 0 ? null : await getLiveGoogleExchangeRates(false).catch(() => null);
+        const effectiveRate = ngnRateFromBody > 0 ? ngnRateFromBody : fx?.rates?.NGN || 1352.77;
+        parsedNgnAmount = roundNgnCustomerPrice(parsedDisplayUsd * effectiveRate);
+      }
+
       const updated = await updatePricingConfig({
         displayPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
         originalDisplayPriceUsd: Number.isFinite(parsedOriginalUsd) && parsedOriginalUsd > 0 ? parsedOriginalUsd : undefined,
         ngnPaymentAmount: Number.isFinite(parsedNgnAmount) && parsedNgnAmount > 0 ? parsedNgnAmount : undefined,
         baseSellingPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
         defaultCurrency: 'USD',
+        autoSyncNgnFromFx: typeof body.autoSyncNgnFromFx === 'boolean' ? body.autoSyncNgnFromFx : undefined,
         nigeriaShippingFeeUsd: Number(body.nigeriaShippingFeeUsd),
         internationalShippingFeeUsd: Number(body.internationalShippingFeeUsd),
         shippingPricingMode: body.shippingPricingMode,
         shippingMarkupUsd: Number(body.shippingMarkupUsd),
-        paymentFeePercent: Number(body.paymentFeePercent),
+        paystackLocalFeePercent:
+          body.paystackLocalFeePercent !== undefined ? Number(body.paystackLocalFeePercent) : undefined,
+        paystackLocalFeeFixedNgn:
+          body.paystackLocalFeeFixedNgn !== undefined ? Number(body.paystackLocalFeeFixedNgn) : undefined,
+        paystackLocalFeeCapNgn:
+          body.paystackLocalFeeCapNgn !== undefined ? Number(body.paystackLocalFeeCapNgn) : undefined,
+        paystackLocalFeeWaiverThresholdNgn:
+          body.paystackLocalFeeWaiverThresholdNgn !== undefined
+            ? Number(body.paystackLocalFeeWaiverThresholdNgn)
+            : undefined,
+        paystackIntlFeePercent:
+          body.paystackIntlFeePercent !== undefined ? Number(body.paystackIntlFeePercent) : undefined,
+        paystackIntlFeeFixedNgn:
+          body.paystackIntlFeeFixedNgn !== undefined ? Number(body.paystackIntlFeeFixedNgn) : undefined,
+        fxConversionFeePercent:
+          body.fxConversionFeePercent !== undefined ? Number(body.fxConversionFeePercent) : undefined,
+        otherBusinessExpenseUsd:
+          body.otherBusinessExpenseUsd !== undefined ? Number(body.otherBusinessExpenseUsd) : undefined,
+        otherBusinessExpenseLabel:
+          typeof body.otherBusinessExpenseLabel === 'string' ? body.otherBusinessExpenseLabel : undefined,
+        paymentFeePercent:
+          body.paystackLocalFeePercent !== undefined
+            ? Number(body.paystackLocalFeePercent)
+            : Number(body.paymentFeePercent),
         paymentFeeFixedUsd: Number(body.paymentFeeFixedUsd),
         currencies: Array.isArray(body.currencies) ? body.currencies : undefined,
       });
@@ -2739,6 +2942,15 @@ export function createApiApp(): Express {
     }
   });
 
+  app.get('/api/admin/cj/verify', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const report = await cjClient.runSafeNonPurchasingVerification();
+      return res.json(report);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed running safe CJ verification.' });
+    }
+  });
+
   app.post('/api/admin/orders/:orderRef/sync-tracking', requireAdmin, async (req: Request, res: Response) => {
     try {
       const orderRef = String(req.params.orderRef || '').trim().toUpperCase();
@@ -2749,20 +2961,39 @@ export function createApiApp(): Express {
       if (!order.cj_order_id) {
         return res.status(400).json({ error: 'Order has not been dispatched to CJdropshipping yet.' });
       }
+      if (!cjClient.hasApiKey()) {
+        return res.status(503).json({ error: 'CJ_API_KEY is not configured on the server.' });
+      }
+
       const detail = await cjClient.getOrderDetail(order.cj_order_id);
-      const cjTrack = cjClient.extractTrackingNumberFromData(detail?.data);
-      const cjStatus = detail?.data?.orderStatus ? String(detail.data.orderStatus).trim() : '';
-      const cjLogistic = detail?.data?.logisticName ? String(detail.data.logisticName).trim() : '';
+      if (!detail || (detail.code !== 200 && detail.code !== '200') || detail.result === false || !detail.data) {
+        return res.status(502).json({
+          error: detail?.message || 'CJdropshipping did not return order details. Existing order status was preserved.',
+          cjDetail: detail || null,
+        });
+      }
+
+      const cjTrack = cjClient.extractTrackingNumberFromData(detail.data);
+      const cjTrackUrl = cjClient.extractTrackingUrlFromData(detail.data);
+      const cjStatus = detail.data?.orderStatus ? String(detail.data.orderStatus).trim() : '';
+      const cjLogistic = detail.data?.logisticName ? String(detail.data.logisticName).trim() : '';
 
       const nextStatus = mapCjStatusToLocal(cjStatus, Boolean(cjTrack || order.tracking_number));
       const trackNum = cjTrack || order.tracking_number || null;
+      const cjPaidConfirmed = isCjPaidOrProcessingStatus(cjStatus);
 
       const updated = await updateOrderRecord(orderRef, {
         status: nextStatus,
         cj_order_status: cjStatus || order.cj_order_status || null,
         cj_payment_status: deriveSupplierPaymentStatusFromCjStatus(cjStatus, order.cj_payment_status),
+        ...(cjPaidConfirmed
+          ? {
+              cj_paid_at: order.cj_paid_at || new Date().toISOString(),
+              cj_payment_error: null,
+            }
+          : {}),
         tracking_number: trackNum,
-        tracking_url: trackNum ? buildTrackingUrl(trackNum, order.tracking_url) : order.tracking_url || null,
+        tracking_url: trackNum ? buildTrackingUrl(trackNum, cjTrackUrl || order.tracking_url) : cjTrackUrl || order.tracking_url || null,
         logistic_name: cjLogistic || order.logistic_name || null,
       });
 
@@ -2788,6 +3019,8 @@ export function createApiApp(): Express {
             message: `Tracking number: ${updated.tracking_number}`,
           });
           emailResult = await sendOrderLifecycleEmail(updated, 'order_shipped');
+        } else if (nextStatus === 'processing') {
+          emailResult = await sendOrderLifecycleEmail(updated, 'order_processing');
         } else if (nextStatus === 'cancelled') {
           emailResult = await sendOrderLifecycleEmail(updated, 'order_problem', {
             problemReason: 'Your order experienced a fulfillment status update and our support team is reviewing it.',

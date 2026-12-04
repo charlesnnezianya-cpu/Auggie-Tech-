@@ -11,11 +11,21 @@ import path from 'path';
  */
 
 export const DEFAULT_CJ_PRODUCT_SKU = 'CJCD167028701AZ';
-const RAW_ENV_CJ_SKU = (process.env.CJ_PRODUCT_SKU || '').trim().replace(/^["']|["']$/g, '');
-export const TARGET_CJ_PRODUCT_SKU =
-  RAW_ENV_CJ_SKU && RAW_ENV_CJ_SKU !== 'CJ_PRODUCT_SKU'
-    ? RAW_ENV_CJ_SKU
-    : DEFAULT_CJ_PRODUCT_SKU;
+
+function cleanCjEnv(name: string): string {
+  return (process.env[name] || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
+
+export function getTargetCjProductSku(): string {
+  const raw = cleanCjEnv('CJ_PRODUCT_SKU');
+  return raw && raw !== 'CJ_PRODUCT_SKU' ? raw : DEFAULT_CJ_PRODUCT_SKU;
+}
+
+export const TARGET_CJ_PRODUCT_SKU = getTargetCjProductSku();
 
 interface CJAuthResponse {
   code: number;
@@ -190,19 +200,23 @@ class CJTokenManager {
   private freightCache: Map<string, { data: CJFreightOptionAdmin[]; expiresAt: number }> = new Map();
 
   public hasApiKey(): boolean {
-    return Boolean(process.env.CJ_API_KEY && process.env.CJ_API_KEY.trim() !== '');
+    return Boolean(cleanCjEnv('CJ_API_KEY'));
+  }
+
+  public getConfiguredPayType(): 2 | 3 {
+    return Number(cleanCjEnv('CJ_PAY_TYPE')) === 2 ? 2 : 3;
   }
 
   public getOpenId(): string | null {
-    return this.openId || process.env.CJ_OPEN_ID?.trim() || null;
+    return this.openId || cleanCjEnv('CJ_OPEN_ID') || null;
   }
 
   public async getOpenIdAsync(): Promise<string | null> {
-    const explicit = process.env.CJ_OPEN_ID?.trim();
+    const explicit = cleanCjEnv('CJ_OPEN_ID');
     if (explicit) return explicit;
     if (this.openId) return this.openId;
 
-    const apiKey = process.env.CJ_API_KEY;
+    const apiKey = cleanCjEnv('CJ_API_KEY');
     if (apiKey) {
       const hash = this.getApiKeyHash(apiKey);
       if (this.loadPersistedToken(hash) && this.openId) {
@@ -216,6 +230,18 @@ class CJTokenManager {
       }
     }
     return null;
+  }
+
+  private invalidateCachedToken(): void {
+    this.accessToken = null;
+    this.tokenExpiry = null;
+    try {
+      if (fs.existsSync(TOKEN_CACHE_FILE)) {
+        fs.unlinkSync(TOKEN_CACHE_FILE);
+      }
+    } catch {
+      // Ignore cache cleanup failure
+    }
   }
 
   private getApiKeyHash(apiKey: string): string {
@@ -284,6 +310,14 @@ class CJTokenManager {
         await new Promise((resolve) => setTimeout(resolve, 1300));
         attempt = await executeOnce();
       }
+      const isAuthEndpoint = url.includes('/authentication/');
+      const tokenExpired =
+        !isAuthEndpoint &&
+        (attempt.status === 401 ||
+          [1600001, 1600002, 1600003].includes(Number(attempt.json?.code)));
+      if (tokenExpired) {
+        this.invalidateCachedToken();
+      }
       if (!attempt.ok && !attempt.json) {
         throw new Error(`CJ API HTTP error: ${attempt.status}`);
       }
@@ -295,19 +329,23 @@ class CJTokenManager {
     return next;
   }
 
-  public async getAccessToken(): Promise<string> {
-    const apiKey = process.env.CJ_API_KEY;
-    if (!apiKey || apiKey.trim() === '') {
+  public async getAccessToken(forceRefresh = false): Promise<string> {
+    const apiKey = cleanCjEnv('CJ_API_KEY');
+    if (!apiKey) {
       throw new Error('CJ_API_KEY environment variable is not configured.');
+    }
+
+    if (forceRefresh) {
+      this.invalidateCachedToken();
     }
 
     const apiKeyHash = this.getApiKeyHash(apiKey);
     const now = Date.now();
-    if (this.accessToken && this.tokenExpiry && now < this.tokenExpiry - 300000) {
+    if (!forceRefresh && this.accessToken && this.tokenExpiry && now < this.tokenExpiry - 300000) {
       return this.accessToken;
     }
 
-    if (this.loadPersistedToken(apiKeyHash) && this.accessToken) {
+    if (!forceRefresh && this.loadPersistedToken(apiKeyHash) && this.accessToken) {
       return this.accessToken;
     }
 
@@ -323,7 +361,7 @@ class CJTokenManager {
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ apiKey: apiKey.trim() }),
+            body: JSON.stringify({ apiKey }),
           }
         )) as CJAuthResponse;
 
@@ -358,7 +396,7 @@ class CJTokenManager {
     valid: boolean;
     reason?: string;
   } {
-    const customSecret = process.env.CJ_WEBHOOK_SECRET?.trim();
+    const customSecret = cleanCjEnv('CJ_WEBHOOK_SECRET');
     if (customSecret && customSecretHeader) {
       const expected = Buffer.from(customSecret, 'utf8');
       const provided = Buffer.from(customSecretHeader.trim(), 'utf8');
@@ -404,7 +442,7 @@ class CJTokenManager {
     signHeader?: string,
     customSecretHeader?: string
   ): Promise<{ valid: boolean; reason?: string }> {
-    const customSecret = process.env.CJ_WEBHOOK_SECRET?.trim();
+    const customSecret = cleanCjEnv('CJ_WEBHOOK_SECRET');
     if (customSecret && customSecretHeader) {
       const expected = Buffer.from(customSecret, 'utf8');
       const provided = Buffer.from(customSecretHeader.trim(), 'utf8');
@@ -722,6 +760,12 @@ class CJTokenManager {
     ).trim();
   }
 
+  public extractTrackingUrlFromData(data: any): string {
+    if (!data || typeof data !== 'object') return '';
+    const raw = String(data.trackingUrl || data.trackUrl || '').trim();
+    return /^https:\/\//i.test(raw) ? raw : '';
+  }
+
   public formatCustomerCarrierName(logisticName: string): string {
     const clean = (logisticName || '').trim();
     if (!clean) return 'Standard Tracked Delivery';
@@ -791,34 +835,21 @@ class CJTokenManager {
     return options;
   }
 
-  /**
-   * Create an order in CJdropshipping (Order Creation v3)
-   *
-   * Officially supported payType options:
-   *  - payType: 3 (default & safe): Creates order layout in CJ system without immediate wallet deduction.
-   *  - payType: 2: Direct balance payment from CJ Wallet at creation time (requires pre-funded CJ Wallet).
-   */
-  public async createOrder(params: CJCreateOrderParams): Promise<CJCreateOrderResult> {
+  public buildCreateOrderV3Payload(params: CJCreateOrderParams) {
     const vid = params.vid ? String(params.vid).trim() : '';
-    if (!vid) {
-      throw new Error('A valid CJ variant ID (vid) is required for CJdropshipping order creation.');
-    }
-
-    const token = await this.getAccessToken();
-    const envPayType = Number((process.env.CJ_PAY_TYPE || '').trim());
+    const envPayType = this.getConfiguredPayType();
     const payType =
       typeof params.payType === 'number' && (params.payType === 2 || params.payType === 3)
         ? params.payType
-        : envPayType === 2 || envPayType === 3
-          ? envPayType
-          : 3;
+        : envPayType;
 
-    const orderPayload = {
+    return {
       orderNumber: params.orderNumber,
       shippingCustomerName: params.shippingCustomerName || params.receiverName,
       receiverName: params.receiverName || params.shippingCustomerName || '',
       fromCountryCode: params.fromCountryCode || 'CN',
       logisticName: params.logisticName || 'CJ Packet Ordinary',
+      shopLogisticsType: 2,
       shippingCountryCode: params.shippingCountryCode,
       shippingCountry: params.shippingCountry || params.shippingCountryCode,
       shippingProvince: params.shippingProvince,
@@ -833,13 +864,31 @@ class CJTokenManager {
       products: [
         {
           vid,
-          sku: params.sku || TARGET_CJ_PRODUCT_SKU,
+          sku: params.sku || getTargetCjProductSku(),
           productName: params.productName,
           quantity: params.quantity,
           unitPrice: params.unitPrice,
         },
       ],
     };
+  }
+
+  /**
+   * Create an order in CJdropshipping (Order Creation v3)
+   *
+   * Officially supported payType options:
+   *  - payType: 3 (default & safe): Creates order layout in CJ system without immediate wallet deduction.
+   *  - payType: 2: Direct balance payment from CJ Wallet at creation time (requires pre-funded CJ Wallet).
+   */
+  public async createOrder(params: CJCreateOrderParams): Promise<CJCreateOrderResult> {
+    const vid = params.vid ? String(params.vid).trim() : '';
+    if (!vid) {
+      throw new Error('A valid CJ variant ID (vid) is required for CJdropshipping order creation.');
+    }
+
+    const token = await this.getAccessToken();
+    const orderPayload = this.buildCreateOrderV3Payload(params);
+    const payType = orderPayload.payType;
 
     console.log(
       `[CJ Client] Creating order ${params.orderNumber} in CJdropshipping (payType: ${payType}, vid: ${vid})...`
@@ -1064,6 +1113,233 @@ class CJTokenManager {
         message: err.message || 'Authentication with CJdropshipping failed.',
       };
     }
+  }
+
+  /**
+   * Executes strictly non-purchasing live CJ API checks:
+   * - Confirms env key/SKU/payType configuration
+   * - Tests live getAccessToken() & openId
+   * - Retrieves live product details, variants, stock, and NG/US freight quotes
+   * - Reads CJ wallet balance (no deduction)
+   * - Builds a dry-run createOrderV3 payload preview WITHOUT invoking createOrderV3 or payBalance
+   */
+  public async runSafeNonPurchasingVerification(): Promise<{
+    verifiedAt: string;
+    nonPurchasingOnly: true;
+    config: {
+      cjApiKeyConfigured: boolean;
+      cjProductSku: string;
+      matchesExpectedSku: boolean;
+      cjPayType: 2 | 3;
+      cjWebhookSecretConfigured: boolean;
+      openIdAvailable: boolean;
+    };
+    checks: {
+      authentication: { ok: boolean; message: string; openIdResolved: boolean };
+      productLookup: {
+        ok: boolean;
+        pid?: string;
+        sku?: string;
+        name?: string;
+        variantCount?: number;
+        totalStock?: number;
+        primaryVid?: string;
+        supplierBasePriceUsd?: number;
+        message: string;
+      };
+      freightNigeria: { ok: boolean; optionCount: number; options: CJFreightOptionAdmin[]; message: string };
+      freightInternational: { ok: boolean; optionCount: number; options: CJFreightOptionAdmin[]; message: string };
+      walletReadOnly: { ok: boolean; amountUsd?: number; currency?: string; message: string };
+      orderSubmissionDryRun: {
+        ok: boolean;
+        createOrderCalled: false;
+        payBalanceCalled: false;
+        samplePayload?: Record<string, unknown>;
+        message: string;
+      };
+    };
+  }> {
+    const sku = getTargetCjProductSku();
+    const cjApiKeyConfigured = this.hasApiKey();
+    const cjPayType = this.getConfiguredPayType();
+
+    const baseResult: Awaited<ReturnType<CJTokenManager['runSafeNonPurchasingVerification']>> = {
+      verifiedAt: new Date().toISOString(),
+      nonPurchasingOnly: true,
+      config: {
+        cjApiKeyConfigured,
+        cjProductSku: sku,
+        matchesExpectedSku: sku === DEFAULT_CJ_PRODUCT_SKU,
+        cjPayType,
+        cjWebhookSecretConfigured: Boolean(cleanCjEnv('CJ_WEBHOOK_SECRET')),
+        openIdAvailable: Boolean(this.getOpenId()),
+      },
+      checks: {
+        authentication: {
+          ok: false,
+          message: 'CJ_API_KEY is not configured on the server.',
+          openIdResolved: false,
+        },
+        productLookup: { ok: false, message: 'Skipped until CJ_API_KEY is configured.' },
+        freightNigeria: { ok: false, optionCount: 0, options: [], message: 'Skipped.' },
+        freightInternational: { ok: false, optionCount: 0, options: [], message: 'Skipped.' },
+        walletReadOnly: { ok: false, message: 'Skipped.' },
+        orderSubmissionDryRun: {
+          ok: false,
+          createOrderCalled: false,
+          payBalanceCalled: false,
+          message: 'Skipped.',
+        },
+      },
+    };
+
+    if (!cjApiKeyConfigured) {
+      return baseResult;
+    }
+
+    try {
+      await this.getAccessToken(true);
+      baseResult.config.openIdAvailable = Boolean(this.getOpenId());
+      baseResult.checks.authentication = {
+        ok: true,
+        openIdResolved: Boolean(this.getOpenId()),
+        message: 'Authenticated with CJdropshipping API v2.0 (read-only session token issued).',
+      };
+    } catch (err: any) {
+      baseResult.checks.authentication = {
+        ok: false,
+        openIdResolved: false,
+        message: err?.message || 'CJdropshipping authentication failed.',
+      };
+      return baseResult;
+    }
+
+    let primaryVariant: CJVariantAdmin | null = null;
+    let product: CJProductAdmin | null = null;
+    try {
+      product = await this.getProductDetails(sku, true);
+      primaryVariant = product.variants[0] || null;
+      baseResult.checks.productLookup = {
+        ok: Boolean(product.pid && primaryVariant?.vid),
+        pid: product.pid,
+        sku: product.sku,
+        name: product.name,
+        variantCount: product.variants.length,
+        totalStock: product.totalStock,
+        primaryVid: primaryVariant?.vid,
+        supplierBasePriceUsd: product.supplierBasePriceUsd,
+        message: primaryVariant?.vid
+          ? `Retrieved ${product.variants.length} variant(s) and live stock (${product.totalStock}) for SKU ${product.sku}.`
+          : 'Product retrieved, but no valid variant ID (vid) was returned.',
+      };
+    } catch (err: any) {
+      baseResult.checks.productLookup = {
+        ok: false,
+        message: err?.message || `Failed retrieving SKU ${sku} from CJdropshipping.`,
+      };
+    }
+
+    let ngOptions: CJFreightOptionAdmin[] = [];
+    if (primaryVariant?.vid) {
+      try {
+        ngOptions = await this.calculateFreight({
+          endCountryCode: 'NG',
+          vid: primaryVariant.vid,
+          quantity: 1,
+        });
+        baseResult.checks.freightNigeria = {
+          ok: ngOptions.length > 0,
+          optionCount: ngOptions.length,
+          options: ngOptions.slice(0, 5),
+          message:
+            ngOptions.length > 0
+              ? `Retrieved ${ngOptions.length} live Nigeria shipping method(s).`
+              : 'No shipping methods returned for Nigeria (NG).',
+        };
+      } catch (err: any) {
+        baseResult.checks.freightNigeria = {
+          ok: false,
+          optionCount: 0,
+          options: [],
+          message: err?.message || 'Nigeria freight calculation failed.',
+        };
+      }
+
+      try {
+        const usOptions = await this.calculateFreight({
+          endCountryCode: 'US',
+          vid: primaryVariant.vid,
+          quantity: 1,
+        });
+        baseResult.checks.freightInternational = {
+          ok: usOptions.length > 0,
+          optionCount: usOptions.length,
+          options: usOptions.slice(0, 5),
+          message:
+            usOptions.length > 0
+              ? `Retrieved ${usOptions.length} live US international shipping method(s).`
+              : 'No shipping methods returned for US.',
+        };
+      } catch (err: any) {
+        baseResult.checks.freightInternational = {
+          ok: false,
+          optionCount: 0,
+          options: [],
+          message: err?.message || 'International freight calculation failed.',
+        };
+      }
+    }
+
+    try {
+      const bal = await this.getBalance();
+      baseResult.checks.walletReadOnly = {
+        ok: Boolean(bal.success),
+        amountUsd: bal.amount,
+        currency: bal.currency || 'USD',
+        message: bal.success
+          ? `Read-only CJ Wallet query succeeded ($${Number(bal.amount || 0).toFixed(2)} ${bal.currency || 'USD'}). Zero funds deducted.`
+          : bal.error || 'Unable to read CJ Wallet balance.',
+      };
+    } catch (err: any) {
+      baseResult.checks.walletReadOnly = {
+        ok: false,
+        message: err?.message || 'CJ Wallet balance query failed.',
+      };
+    }
+
+    if (product && primaryVariant?.vid) {
+      const samplePayload = this.buildCreateOrderV3Payload({
+        orderNumber: 'AUG-DRYRUN-CHECK',
+        shippingCustomerName: 'Auggie Verification Sample',
+        receiverName: 'Auggie Verification Sample',
+        shippingPhone: '+2348000000000',
+        shippingAddress: 'Verification Address Line 1',
+        shippingCity: 'Lagos',
+        shippingProvince: 'Lagos',
+        shippingCountryCode: 'NG',
+        shippingCountry: 'Nigeria',
+        fromCountryCode: 'CN',
+        logisticName: ngOptions[0]?.logisticName || 'CJ Packet Ordinary',
+        shippingZip: '100001',
+        email: 'verification@auggietech.example',
+        productName: product.name,
+        quantity: 1,
+        unitPrice: primaryVariant.supplierPriceUsd || product.supplierBasePriceUsd || 15.77,
+        vid: primaryVariant.vid,
+        sku: primaryVariant.sku || sku,
+        payType: cjPayType,
+      });
+
+      baseResult.checks.orderSubmissionDryRun = {
+        ok: Boolean(samplePayload.products?.[0]?.vid && samplePayload.payType === cjPayType),
+        createOrderCalled: false,
+        payBalanceCalled: false,
+        samplePayload,
+        message: `Validated complete createOrderV3 payload (payType=${cjPayType}, vid=${primaryVariant.vid}, sku=${primaryVariant.sku}) without submitting a live CJ order.`,
+      };
+    }
+
+    return baseResult;
   }
 }
 

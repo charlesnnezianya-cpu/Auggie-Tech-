@@ -8,8 +8,10 @@ import {
 } from '../types';
 import {
   computeDiscountPercent,
+  formatNgn,
   formatUsd,
   getDisplayPriceUsd,
+  getNgnPaymentAmount,
   getOriginalDisplayPriceUsd,
 } from '../lib/currency';
 

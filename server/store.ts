@@ -23,6 +23,7 @@ export interface CurrencyConfig {
 }
 
 export interface PricingConfig {
+  pricingVersion?: number;
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
@@ -32,6 +33,18 @@ export interface PricingConfig {
   internationalShippingFeeUsd: number;
   shippingPricingMode: 'flat' | 'cj_plus_markup';
   shippingMarkupUsd: number;
+  autoSyncNgnFromFx: boolean;
+  fxSource: 'google_finance' | 'exchange_rate_api' | 'fallback' | 'manual';
+  fxLastSyncedAt: string | null;
+  paystackLocalFeePercent: number;
+  paystackLocalFeeFixedNgn: number;
+  paystackLocalFeeCapNgn: number;
+  paystackLocalFeeWaiverThresholdNgn: number;
+  paystackIntlFeePercent: number;
+  paystackIntlFeeFixedNgn: number;
+  fxConversionFeePercent: number;
+  otherBusinessExpenseUsd: number;
+  otherBusinessExpenseLabel: string;
   paymentFeePercent: number;
   paymentFeeFixedUsd: number;
   currencies: CurrencyConfig[];
@@ -39,6 +52,7 @@ export interface PricingConfig {
 }
 
 export interface PublicPricingConfig {
+  pricingVersion?: number;
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
@@ -47,6 +61,18 @@ export interface PublicPricingConfig {
   nigeriaShippingFeeUsd: number;
   internationalShippingFeeUsd: number;
   shippingPricingMode: 'flat' | 'cj_plus_markup';
+  autoSyncNgnFromFx?: boolean;
+  fxSource?: 'google_finance' | 'exchange_rate_api' | 'fallback' | 'manual';
+  fxLastSyncedAt?: string | null;
+  paystackLocalFeePercent?: number;
+  paystackLocalFeeFixedNgn?: number;
+  paystackLocalFeeCapNgn?: number;
+  paystackLocalFeeWaiverThresholdNgn?: number;
+  paystackIntlFeePercent?: number;
+  paystackIntlFeeFixedNgn?: number;
+  fxConversionFeePercent?: number;
+  otherBusinessExpenseUsd?: number;
+  otherBusinessExpenseLabel?: string;
   currencies: CurrencyConfig[];
   updatedAt: string;
 }
@@ -177,23 +203,36 @@ export interface PaymentTransactionRecord {
 }
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
-  displayPriceUsd: 31.5,
+  pricingVersion: 2,
+  displayPriceUsd: 37.0,
   originalDisplayPriceUsd: 50.0,
-  ngnPaymentAmount: 44000,
-  baseSellingPriceUsd: 31.5,
+  ngnPaymentAmount: 50000,
+  baseSellingPriceUsd: 37.0,
   defaultCurrency: 'USD',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
   shippingPricingMode: 'flat',
   shippingMarkupUsd: 0,
-  paymentFeePercent: 2.9,
-  paymentFeeFixedUsd: 0.3,
+  autoSyncNgnFromFx: true,
+  fxSource: 'fallback',
+  fxLastSyncedAt: null,
+  paystackLocalFeePercent: 1.5,
+  paystackLocalFeeFixedNgn: 100,
+  paystackLocalFeeCapNgn: 2000,
+  paystackLocalFeeWaiverThresholdNgn: 2500,
+  paystackIntlFeePercent: 3.9,
+  paystackIntlFeeFixedNgn: 100,
+  fxConversionFeePercent: 0,
+  otherBusinessExpenseUsd: 0,
+  otherBusinessExpenseLabel: 'Ads, Packaging & Ops',
+  paymentFeePercent: 1.5,
+  paymentFeeFixedUsd: 0.07,
   currencies: [
-    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1600, customSellingPrice: 44000 },
-    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 31.5 },
-    { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.79, customSellingPrice: null },
+    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1352.77, customSellingPrice: 50000 },
+    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 37.0 },
+    { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.77, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },
-    { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', exchangeRateFromUsd: 1.39, customSellingPrice: null },
+    { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', exchangeRateFromUsd: 1.42, customSellingPrice: null },
   ],
   updatedAt: new Date().toISOString(),
 };
@@ -605,6 +644,7 @@ function saveLocalState(state: PersistedState): void {
 
 export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
   return {
+    pricingVersion: config.pricingVersion ?? 2,
     displayPriceUsd: config.displayPriceUsd,
     originalDisplayPriceUsd: config.originalDisplayPriceUsd,
     ngnPaymentAmount: config.ngnPaymentAmount,
@@ -613,6 +653,18 @@ export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
     nigeriaShippingFeeUsd: config.nigeriaShippingFeeUsd,
     internationalShippingFeeUsd: config.internationalShippingFeeUsd,
     shippingPricingMode: config.shippingPricingMode,
+    autoSyncNgnFromFx: config.autoSyncNgnFromFx,
+    fxSource: config.fxSource,
+    fxLastSyncedAt: config.fxLastSyncedAt,
+    paystackLocalFeePercent: config.paystackLocalFeePercent,
+    paystackLocalFeeFixedNgn: config.paystackLocalFeeFixedNgn,
+    paystackLocalFeeCapNgn: config.paystackLocalFeeCapNgn,
+    paystackLocalFeeWaiverThresholdNgn: config.paystackLocalFeeWaiverThresholdNgn,
+    paystackIntlFeePercent: config.paystackIntlFeePercent,
+    paystackIntlFeeFixedNgn: config.paystackIntlFeeFixedNgn,
+    fxConversionFeePercent: config.fxConversionFeePercent,
+    otherBusinessExpenseUsd: config.otherBusinessExpenseUsd,
+    otherBusinessExpenseLabel: config.otherBusinessExpenseLabel,
     currencies: config.currencies,
     updatedAt: config.updatedAt,
   };
@@ -668,7 +720,12 @@ function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
     config.baseSellingPriceUsd === 27.5 &&
     config.defaultCurrency === 'NGN';
 
-  return isVeryOldDefault || isPreviousNgnSeed;
+  const isPreviousV1Seed =
+    (!config.pricingVersion || config.pricingVersion < 2) &&
+    Number(config.displayPriceUsd) === 31.5 &&
+    Number(config.ngnPaymentAmount) === 44000;
+
+  return isVeryOldDefault || isPreviousNgnSeed || isPreviousV1Seed;
 }
 
 function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
@@ -709,19 +766,73 @@ function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
       : DEFAULT_PRICING_CONFIG.originalDisplayPriceUsd;
 
   const normalizedCurrencies = baseCurrencies.map((c) => {
-    if (c.code === 'NGN') return { ...c, customSellingPrice: resolvedNgn };
+    if (c.code === 'NGN') {
+      const rate =
+        c.exchangeRateFromUsd === 1600 && (!stored.pricingVersion || stored.pricingVersion < 2)
+          ? DEFAULT_PRICING_CONFIG.currencies[0].exchangeRateFromUsd
+          : c.exchangeRateFromUsd;
+      return { ...c, exchangeRateFromUsd: rate, customSellingPrice: resolvedNgn };
+    }
     if (c.code === 'USD') return { ...c, customSellingPrice: resolvedDisplayUsd };
     return c;
   });
 
+  const isLegacyFeeDefault =
+    (!stored.pricingVersion || stored.pricingVersion < 2) &&
+    Number(stored.paymentFeePercent) === 2.9 &&
+    Number(stored.paymentFeeFixedUsd) === 0.3;
+
   return {
     ...DEFAULT_PRICING_CONFIG,
     ...stored,
+    pricingVersion: 2,
     displayPriceUsd: resolvedDisplayUsd,
     originalDisplayPriceUsd: resolvedOriginalUsd,
     ngnPaymentAmount: resolvedNgn,
     baseSellingPriceUsd: resolvedDisplayUsd,
     defaultCurrency: 'USD',
+    paystackLocalFeePercent:
+      typeof stored.paystackLocalFeePercent === 'number' && Number.isFinite(stored.paystackLocalFeePercent)
+        ? stored.paystackLocalFeePercent
+        : DEFAULT_PRICING_CONFIG.paystackLocalFeePercent,
+    paystackLocalFeeFixedNgn:
+      typeof stored.paystackLocalFeeFixedNgn === 'number' && Number.isFinite(stored.paystackLocalFeeFixedNgn)
+        ? stored.paystackLocalFeeFixedNgn
+        : DEFAULT_PRICING_CONFIG.paystackLocalFeeFixedNgn,
+    paystackLocalFeeCapNgn:
+      typeof stored.paystackLocalFeeCapNgn === 'number' && Number.isFinite(stored.paystackLocalFeeCapNgn)
+        ? stored.paystackLocalFeeCapNgn
+        : DEFAULT_PRICING_CONFIG.paystackLocalFeeCapNgn,
+    paystackLocalFeeWaiverThresholdNgn:
+      typeof stored.paystackLocalFeeWaiverThresholdNgn === 'number' && Number.isFinite(stored.paystackLocalFeeWaiverThresholdNgn)
+        ? stored.paystackLocalFeeWaiverThresholdNgn
+        : DEFAULT_PRICING_CONFIG.paystackLocalFeeWaiverThresholdNgn,
+    paystackIntlFeePercent:
+      typeof stored.paystackIntlFeePercent === 'number' && Number.isFinite(stored.paystackIntlFeePercent)
+        ? stored.paystackIntlFeePercent
+        : DEFAULT_PRICING_CONFIG.paystackIntlFeePercent,
+    paystackIntlFeeFixedNgn:
+      typeof stored.paystackIntlFeeFixedNgn === 'number' && Number.isFinite(stored.paystackIntlFeeFixedNgn)
+        ? stored.paystackIntlFeeFixedNgn
+        : DEFAULT_PRICING_CONFIG.paystackIntlFeeFixedNgn,
+    fxConversionFeePercent:
+      typeof stored.fxConversionFeePercent === 'number' && Number.isFinite(stored.fxConversionFeePercent)
+        ? stored.fxConversionFeePercent
+        : DEFAULT_PRICING_CONFIG.fxConversionFeePercent,
+    otherBusinessExpenseUsd:
+      typeof stored.otherBusinessExpenseUsd === 'number' && Number.isFinite(stored.otherBusinessExpenseUsd)
+        ? stored.otherBusinessExpenseUsd
+        : DEFAULT_PRICING_CONFIG.otherBusinessExpenseUsd,
+    otherBusinessExpenseLabel:
+      typeof stored.otherBusinessExpenseLabel === 'string' && stored.otherBusinessExpenseLabel.trim()
+        ? stored.otherBusinessExpenseLabel.trim()
+        : DEFAULT_PRICING_CONFIG.otherBusinessExpenseLabel,
+    paymentFeePercent: isLegacyFeeDefault
+      ? DEFAULT_PRICING_CONFIG.paystackLocalFeePercent
+      : Number(stored.paymentFeePercent ?? DEFAULT_PRICING_CONFIG.paymentFeePercent),
+    paymentFeeFixedUsd: isLegacyFeeDefault
+      ? DEFAULT_PRICING_CONFIG.paymentFeeFixedUsd
+      : Number(stored.paymentFeeFixedUsd ?? DEFAULT_PRICING_CONFIG.paymentFeeFixedUsd),
     currencies: normalizedCurrencies,
   };
 }
@@ -871,11 +982,19 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
   const merged: PricingConfig = {
     ...current,
     ...next,
+    pricingVersion: 2,
     displayPriceUsd: nextDisplayUsd,
     originalDisplayPriceUsd: nextOriginalUsd,
     ngnPaymentAmount: nextNgnAmount,
     baseSellingPriceUsd: nextDisplayUsd,
     defaultCurrency: 'USD',
+    autoSyncNgnFromFx:
+      typeof next.autoSyncNgnFromFx === 'boolean'
+        ? next.autoSyncNgnFromFx
+        : current.autoSyncNgnFromFx,
+    fxSource: next.fxSource || current.fxSource || 'manual',
+    fxLastSyncedAt:
+      next.fxLastSyncedAt !== undefined ? next.fxLastSyncedAt : current.fxLastSyncedAt,
     nigeriaShippingFeeUsd:
       typeof next.nigeriaShippingFeeUsd === 'number' &&
       Number.isFinite(next.nigeriaShippingFeeUsd) &&
@@ -894,6 +1013,58 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
       next.shippingMarkupUsd >= 0
         ? Number(next.shippingMarkupUsd.toFixed(2))
         : current.shippingMarkupUsd,
+    paystackLocalFeePercent:
+      typeof next.paystackLocalFeePercent === 'number' &&
+      Number.isFinite(next.paystackLocalFeePercent) &&
+      next.paystackLocalFeePercent >= 0
+        ? Number(next.paystackLocalFeePercent.toFixed(2))
+        : current.paystackLocalFeePercent,
+    paystackLocalFeeFixedNgn:
+      typeof next.paystackLocalFeeFixedNgn === 'number' &&
+      Number.isFinite(next.paystackLocalFeeFixedNgn) &&
+      next.paystackLocalFeeFixedNgn >= 0
+        ? Math.round(next.paystackLocalFeeFixedNgn)
+        : current.paystackLocalFeeFixedNgn,
+    paystackLocalFeeCapNgn:
+      typeof next.paystackLocalFeeCapNgn === 'number' &&
+      Number.isFinite(next.paystackLocalFeeCapNgn) &&
+      next.paystackLocalFeeCapNgn >= 0
+        ? Math.round(next.paystackLocalFeeCapNgn)
+        : current.paystackLocalFeeCapNgn,
+    paystackLocalFeeWaiverThresholdNgn:
+      typeof next.paystackLocalFeeWaiverThresholdNgn === 'number' &&
+      Number.isFinite(next.paystackLocalFeeWaiverThresholdNgn) &&
+      next.paystackLocalFeeWaiverThresholdNgn >= 0
+        ? Math.round(next.paystackLocalFeeWaiverThresholdNgn)
+        : current.paystackLocalFeeWaiverThresholdNgn,
+    paystackIntlFeePercent:
+      typeof next.paystackIntlFeePercent === 'number' &&
+      Number.isFinite(next.paystackIntlFeePercent) &&
+      next.paystackIntlFeePercent >= 0
+        ? Number(next.paystackIntlFeePercent.toFixed(2))
+        : current.paystackIntlFeePercent,
+    paystackIntlFeeFixedNgn:
+      typeof next.paystackIntlFeeFixedNgn === 'number' &&
+      Number.isFinite(next.paystackIntlFeeFixedNgn) &&
+      next.paystackIntlFeeFixedNgn >= 0
+        ? Math.round(next.paystackIntlFeeFixedNgn)
+        : current.paystackIntlFeeFixedNgn,
+    fxConversionFeePercent:
+      typeof next.fxConversionFeePercent === 'number' &&
+      Number.isFinite(next.fxConversionFeePercent) &&
+      next.fxConversionFeePercent >= 0
+        ? Number(next.fxConversionFeePercent.toFixed(2))
+        : current.fxConversionFeePercent,
+    otherBusinessExpenseUsd:
+      typeof next.otherBusinessExpenseUsd === 'number' &&
+      Number.isFinite(next.otherBusinessExpenseUsd) &&
+      next.otherBusinessExpenseUsd >= 0
+        ? Number(next.otherBusinessExpenseUsd.toFixed(2))
+        : current.otherBusinessExpenseUsd,
+    otherBusinessExpenseLabel:
+      typeof next.otherBusinessExpenseLabel === 'string' && next.otherBusinessExpenseLabel.trim()
+        ? next.otherBusinessExpenseLabel.trim().slice(0, 60)
+        : current.otherBusinessExpenseLabel,
     paymentFeePercent:
       typeof next.paymentFeePercent === 'number' &&
       Number.isFinite(next.paymentFeePercent) &&

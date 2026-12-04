@@ -17,8 +17,10 @@ import {
 } from '../types';
 import {
   computeDiscountPercent,
+  formatNgn,
   formatUsd,
   getDisplayPriceUsd,
+  getNgnPaymentAmount,
   getOriginalDisplayPriceUsd,
 } from '../lib/currency';
 
@@ -45,6 +47,7 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
 }) => {
   const unitDisplayUsd = getDisplayPriceUsd(pricing);
   const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
+  const unitNgnAmount = getNgnPaymentAmount(pricing);
   const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
   const priceConfigured = unitDisplayUsd > 0;
   const displayPrice = priceConfigured ? formatUsd(unitDisplayUsd) : 'Price Pending';
@@ -98,6 +101,11 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
               {priceConfigured && unitOriginalUsd > unitDisplayUsd && (
                 <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
                   {originalPrice}
+                </span>
+              )}
+              {unitNgnAmount > 0 && (
+                <span className="text-[11px] text-cyan-300 font-mono font-semibold">
+                  · ≈ {formatNgn(unitNgnAmount)} NGN
                 </span>
               )}
               {discountPercent > 0 && (

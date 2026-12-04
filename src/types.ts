@@ -9,6 +9,7 @@ export interface CurrencyConfig {
 }
 
 export interface PublicPricingConfig {
+  pricingVersion?: number;
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
@@ -17,6 +18,18 @@ export interface PublicPricingConfig {
   nigeriaShippingFeeUsd: number;
   internationalShippingFeeUsd: number;
   shippingPricingMode: 'flat' | 'cj_plus_markup';
+  autoSyncNgnFromFx?: boolean;
+  fxSource?: 'google_finance' | 'exchange_rate_api' | 'fallback' | 'manual';
+  fxLastSyncedAt?: string | null;
+  paystackLocalFeePercent?: number;
+  paystackLocalFeeFixedNgn?: number;
+  paystackLocalFeeCapNgn?: number;
+  paystackLocalFeeWaiverThresholdNgn?: number;
+  paystackIntlFeePercent?: number;
+  paystackIntlFeeFixedNgn?: number;
+  fxConversionFeePercent?: number;
+  otherBusinessExpenseUsd?: number;
+  otherBusinessExpenseLabel?: string;
   currencies: CurrencyConfig[];
   updatedAt: string;
 }

@@ -739,6 +739,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         {formatUsd(originalSubtotalUsd)}
                       </span>
                     )}
+                    {txPriceConfigured && txCurrency === 'NGN' && (
+                      <span className="text-xs font-mono font-bold text-cyan-300">
+                        (≈ {formatNgn(txTotal)} NGN)
+                      </span>
+                    )}
                   </div>
                   <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 mt-1">
                     <ShieldCheck className="w-3 h-3 text-emerald-400" />
