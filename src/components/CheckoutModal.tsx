@@ -680,9 +680,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </select>
               </div>
 
-              {/* Customer-Facing Shipping Options */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
-                <div className="flex items-center justify-between mb-2">
+              {/* Customer-Facing Shipping Options (DHL Official Prioritized) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                     <Truck className="w-3.5 h-3.5 text-cyan-400" />
                     <span>Shipping Method ({destinationCountryObj?.name})</span>
@@ -694,42 +694,61 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   )}
                 </div>
 
-                {shippingOptions.length > 0 ? (
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                    {shippingOptions.map((opt, idx) => (
-                      <label
-                        key={opt.shippingOptionId}
-                        className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
-                          idx === selectedShippingIdx
-                            ? 'bg-cyan-500/10 border-cyan-400 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="radio"
-                            name="shippingMethod"
-                            checked={idx === selectedShippingIdx}
-                            onChange={() => setSelectedShippingIdx(idx)}
-                            className="accent-cyan-400"
-                          />
-                          <div className="min-w-0">
-                            <span className="font-semibold block truncate">{opt.carrierName}</span>
-                            <span className="text-[11px] text-slate-400">
-                              Est. Delivery: {opt.estimatedDelivery}{' '}
-                              {/^\d+(-\d+)?$/.test(opt.estimatedDelivery) ? 'days' : ''}
-                            </span>
+                {shippingOptions.length > 0 ? (() => {
+                  const sortedWithOriginalIndex = shippingOptions.map((opt, originalIdx) => ({
+                    opt,
+                    originalIdx,
+                    isDhl: /dhl/i.test(opt.carrierName),
+                  })).sort((a, b) => (b.isDhl ? 1 : 0) - (a.isDhl ? 1 : 0));
+
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                      {sortedWithOriginalIndex.map(({ opt, originalIdx, isDhl }) => {
+                        const isSelected = originalIdx === selectedShippingIdx;
+                        return (
+                          <div
+                            key={opt.shippingOptionId}
+                            onClick={() => setSelectedShippingIdx(originalIdx)}
+                            className={`relative flex flex-col justify-between p-3 rounded-2xl border text-xs cursor-pointer transition-all ${
+                              isSelected
+                                ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-md shadow-cyan-500/10 ring-1 ring-cyan-400/50'
+                                : 'bg-slate-950 border-slate-800 hover:border-slate-700 text-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 mb-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="radio"
+                                  name="shippingMethod"
+                                  checked={isSelected}
+                                  onChange={() => setSelectedShippingIdx(originalIdx)}
+                                  className="accent-cyan-400 mt-0.5 shrink-0"
+                                />
+                                <span className="font-bold text-white truncate text-xs">
+                                  {isDhl ? 'DHL Official Express' : opt.carrierName}
+                                </span>
+                              </div>
+                              {isDhl && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0 border border-cyan-400/30">
+                                  Recommended
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-1 pt-1.5 border-t border-slate-800/80">
+                              <span className="text-[11px] text-slate-400">
+                                ⏱ {opt.estimatedDelivery}{' '}
+                                {/^\d+(-\d+)?$/.test(opt.estimatedDelivery) ? 'days' : ''}
+                              </span>
+                              <span className="font-mono font-bold text-cyan-300 text-xs shrink-0">
+                                {opt.shippingCostUsd === 0 ? 'Free' : formatUsd(opt.shippingCostUsd)}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                        <span className="font-mono font-bold text-cyan-300 shrink-0">
-                          {opt.shippingCostUsd === 0
-                            ? 'Free'
-                            : formatUsd(opt.shippingCostUsd)}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                ) : (
+                        );
+                      })}
+                    </div>
+                  );
+                })() : (
                   <p className="text-xs text-slate-400">
                     Shipping options calculated upon destination confirmation.
                   </p>
