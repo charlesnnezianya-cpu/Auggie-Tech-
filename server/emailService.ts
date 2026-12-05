@@ -1049,13 +1049,35 @@ export async function sendOrderLifecycleEmail(
     }
 
     const emailStatus = getEmailProviderStatus();
+    let domainBlockedReason: string | null = null;
+    if (
+      emailStatus.configured &&
+      emailStatus.provider === 'resend' &&
+      !emailStatus.testingMode &&
+      !emailStatus.domainWarning
+    ) {
+      const resendHealth = await verifyResendConnectionAndDomain(false).catch(() => null);
+      if (
+        resendHealth &&
+        (resendHealth.domainState === 'pending' ||
+          resendHealth.domainState === 'not_added' ||
+          resendHealth.domainState === 'auth_failed')
+      ) {
+        domainBlockedReason =
+          resendHealth.resendError ||
+          `Resend custom domain "${emailStatus.senderDomain}" is not verified yet (${resendHealth.domainState}).`;
+      }
+    }
+
     if (
       !emailStatus.configured ||
       emailStatus.testingMode ||
       isTestingSenderAddress(emailStatus.fromAddress) ||
-      Boolean(emailStatus.domainWarning)
+      Boolean(emailStatus.domainWarning) ||
+      Boolean(domainBlockedReason)
     ) {
       const skipMsg =
+        domainBlockedReason ||
         emailStatus.domainWarning ||
         'Customer lifecycle email paused while EMAIL_FROM is set to Resend testing sender (onboarding@resend.dev) or an unverified domain.';
       const now = new Date().toISOString();

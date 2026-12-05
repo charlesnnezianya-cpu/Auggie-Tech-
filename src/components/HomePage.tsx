@@ -8,10 +8,8 @@ import {
 } from '../types';
 import {
   computeDiscountPercent,
-  formatNgn,
   formatUsd,
   getDisplayPriceUsd,
-  getNgnPaymentAmount,
   getOriginalDisplayPriceUsd,
 } from '../lib/currency';
 
@@ -93,14 +91,6 @@ export const HomePage: React.FC<HomePageProps> = ({
     img.src = CINEMATIC_FRAMES[nextIndex].image;
   }, [currentScene]);
 
-  const handleDecrease = () => {
-    if (quantity > 1) setQuantity(quantity - 1);
-  };
-
-  const handleIncrease = () => {
-    setQuantity(quantity + 1);
-  };
-
   const activeFrame = CINEMATIC_FRAMES[currentScene];
   const unitDisplayUsd = getDisplayPriceUsd(pricing);
   const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
@@ -109,6 +99,25 @@ export const HomePage: React.FC<HomePageProps> = ({
   const totalDisplayUsd = Number((unitDisplayUsd * quantity).toFixed(2));
   const totalOriginalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
+  const variantOutOfStock = Boolean(
+    cjProduct && activeVariant && (!activeVariant.inStock || activeVariant.stock <= 0)
+  );
+  const maxSelectableQty =
+    activeVariant && activeVariant.stock > 0 ? Math.min(99, activeVariant.stock) : 99;
+
+  useEffect(() => {
+    if (quantity > maxSelectableQty) {
+      setQuantity(Math.max(1, maxSelectableQty));
+    }
+  }, [maxSelectableQty, quantity]);
+
+  const handleDecrease = () => {
+    if (quantity > 1) setQuantity(quantity - 1);
+  };
+
+  const handleIncrease = () => {
+    if (quantity < maxSelectableQty) setQuantity(quantity + 1);
+  };
 
   return (
     <section className="relative w-full min-h-[100dvh] bg-[#020617] flex flex-col justify-between overflow-hidden">
@@ -240,7 +249,8 @@ export const HomePage: React.FC<HomePageProps> = ({
               <button
                 type="button"
                 onClick={handleIncrease}
-                className="w-9 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
+                disabled={variantOutOfStock || quantity >= maxSelectableQty}
+                className="w-9 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
                 aria-label="Increase quantity"
               >
                 <Plus className="w-4 h-4" />
@@ -252,13 +262,25 @@ export const HomePage: React.FC<HomePageProps> = ({
           <div className="w-full lg:w-auto">
             <button
               type="button"
-              disabled={!priceConfigured}
-              title={!priceConfigured ? 'Selling price has not been set in the store admin yet.' : undefined}
+              disabled={!priceConfigured || variantOutOfStock}
+              title={
+                variantOutOfStock
+                  ? 'Selected option is currently out of stock.'
+                  : !priceConfigured
+                    ? 'Selling price has not been set in the store admin yet.'
+                    : undefined
+              }
               onClick={() => onOrderNow(quantity)}
               className="w-full lg:w-auto min-h-[46px] sm:min-h-[48px] px-6 sm:px-10 py-3 sm:py-3.5 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm sm:text-base rounded-xl shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2.5 transition-all active:scale-95 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Zap className="w-5 h-5 fill-current" />
-              <span>{priceConfigured ? 'ORDER NOW' : 'PRICE PENDING'}</span>
+              <span>
+                {variantOutOfStock
+                  ? 'OUT OF STOCK'
+                  : priceConfigured
+                    ? 'ORDER NOW'
+                    : 'PRICE PENDING'}
+              </span>
             </button>
           </div>
         </div>

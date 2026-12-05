@@ -70,3 +70,12 @@ export interface Product {
   specs: { label: string; value: string }[];
   compatibility: { category: string; items: string[] }[];
 }
+
+export interface PublicStoreInfo {
+  supportEmail: string | null;
+  supportEmailConfigured: boolean;
+  paystackConfigured: boolean;
+  paystackMode: string;
+  paystackTestMode: boolean;
+}
+

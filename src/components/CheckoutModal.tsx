@@ -21,12 +21,12 @@ import { InternationalPhoneInput } from './InternationalPhoneInput';
 import { WORLD_COUNTRIES, Country } from '../data/countries';
 import {
   computeDiscountPercent,
+  computeSellingPriceInCurrency,
   convertUsdToCurrency,
   formatMoney,
   formatNgn,
   formatUsd,
   getDisplayPriceUsd,
-  getNgnPaymentAmount,
   getOriginalDisplayPriceUsd,
   isPriceConfigured,
 } from '../lib/currency';
@@ -76,7 +76,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     WORLD_COUNTRIES.find((c) => c.code === 'NG') || WORLD_COUNTRIES[0]
   );
   const [phoneValue, setPhoneValue] = useState('');
-  const [isPhoneValid, setIsPhoneValid] = useState(true);
+  const [isPhoneValid, setIsPhoneValid] = useState(false);
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -198,17 +198,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const originalSubtotalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
   const displayTotalUsd = Number((subtotalUsd + shippingCostUsd).toFixed(2));
 
-  // Paystack Payment Stage (Fixed NGN payment amount enforced server-side)
+  // Paystack Payment Stage (Authoritative transaction currency calculation)
   const txCurrency: SupportedCurrency = paystackConfig.currency || 'NGN';
   const txPriceConfigured = isPriceConfigured(pricing, txCurrency);
-  const txUnitPrice = getNgnPaymentAmount(pricing);
+  const txUnitPrice = computeSellingPriceInCurrency(pricing, txCurrency);
   const txShippingCost = selectedShipping
     ? convertUsdToCurrency(selectedShipping.shippingCostUsd, pricing, txCurrency)
     : 0;
   const txTotal =
     txCurrency === 'NGN'
       ? Math.round(txUnitPrice * quantity + txShippingCost)
-      : Number((unitDisplayUsd * quantity + shippingCostUsd).toFixed(2));
+      : Number((txUnitPrice * quantity + txShippingCost).toFixed(2));
+  const variantOutOfStock = Boolean(
+    cjProduct && activeVariant && (!activeVariant.inStock || activeVariant.stock <= 0)
+  );
+  const exceedsVariantStock = Boolean(
+    cjProduct &&
+      activeVariant &&
+      activeVariant.inStock &&
+      activeVariant.stock > 0 &&
+      quantity > activeVariant.stock
+  );
 
   const productThumb =
     activeVariant?.image ||
@@ -313,6 +323,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const handlePayNow = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
+
+    if (variantOutOfStock) {
+      setErrorMsg('The selected product option is currently out of stock. Please choose another option.');
+      return;
+    }
+
+    if (exceedsVariantStock) {
+      setErrorMsg(
+        `Requested quantity (${quantity}) exceeds available stock (${activeVariant?.stock || 0}).`
+      );
+      return;
+    }
 
     if (!txPriceConfigured || txUnitPrice <= 0) {
       setErrorMsg('Product payment configuration has not been completed in the Admin Dashboard yet.');
@@ -545,6 +567,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={120}
                     disabled={isBusy}
                     placeholder="Alex Mercer"
                     value={formData.fullName}
@@ -558,6 +581,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <input
                     type="email"
                     required
+                    maxLength={160}
                     disabled={isBusy}
                     placeholder="alex@example.com"
                     value={formData.email}
@@ -578,7 +602,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     setSelectedCountry(country);
                     setIsPhoneValid(isValid);
                   }}
-                  defaultCountryCode="NG"
+                  defaultCountryCode={destinationCode}
                 />
               </div>
 
@@ -587,6 +611,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <input
                   type="text"
                   required
+                  maxLength={250}
                   disabled={isBusy}
                   placeholder="14 Adeola Odeku Street"
                   value={formData.address}
@@ -601,6 +626,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={100}
                     disabled={isBusy}
                     placeholder="Lagos / Abuja"
                     value={formData.city}
@@ -614,6 +640,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={100}
                     disabled={isBusy}
                     placeholder="Lagos State"
                     value={formData.state}
@@ -627,6 +654,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={32}
                     disabled={isBusy}
                     placeholder="100001"
                     value={formData.postalCode}
@@ -708,6 +736,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 )}
               </div>
 
+              {(variantOutOfStock || exceedsVariantStock) && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {variantOutOfStock
+                      ? 'This product option is currently out of stock. Select an in-stock option above.'
+                      : `Requested quantity (${quantity}) exceeds available stock (${activeVariant?.stock || 0}).`}
+                  </span>
+                </div>
+              )}
+
               {!txPriceConfigured && (
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -753,13 +792,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isBusy || !txPriceConfigured || !displayPriceConfigured}
+                  disabled={
+                    isBusy ||
+                    !txPriceConfigured ||
+                    !displayPriceConfigured ||
+                    variantOutOfStock ||
+                    exceedsVariantStock
+                  }
                   className="w-full sm:w-auto px-6 sm:px-9 py-3.5 sm:py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm rounded-xl shadow-xl shadow-cyan-600/40 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
                   {paymentPhase === 'initializing' ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>STARTING PAYSTACK...</span>
+                    </>
+                  ) : variantOutOfStock ? (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      <span>OUT OF STOCK</span>
                     </>
                   ) : !displayPriceConfigured || !txPriceConfigured ? (
                     <>

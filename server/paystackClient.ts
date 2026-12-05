@@ -188,21 +188,30 @@ class PaystackClient {
       throw new Error('Paystack public and secret keys do not belong to the same mode (test vs live).');
     }
 
-    const res = await fetch('https://api.paystack.co/transaction/initialize', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email: params.email,
-        amount: Math.round(params.amountKobo),
-        currency: params.currency,
-        reference: params.reference,
-        callback_url: params.callbackUrl,
-        metadata: params.metadata || {},
-      }),
-    });
+    let res: globalThis.Response;
+    try {
+      res = await fetch('https://api.paystack.co/transaction/initialize', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email: params.email,
+          amount: Math.round(params.amountKobo),
+          currency: params.currency,
+          reference: params.reference,
+          callback_url: params.callbackUrl,
+          metadata: params.metadata || {},
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+    } catch (err: any) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new Error('Paystack payment initialization timed out. Please try again.');
+      }
+      throw err;
+    }
 
     const rawText = await res.text().catch(() => '');
     let json: PaystackInitializeResponse | null = null;
@@ -237,16 +246,25 @@ class PaystackClient {
       throw new Error('Invalid payment reference format.');
     }
 
-    const res = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
-      {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${secret}`,
-          'Content-Type': 'application/json',
-        },
+    let res: globalThis.Response;
+    try {
+      res = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+        }
+      );
+    } catch (err: any) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new Error('Paystack verification timed out. Click Retry Verification to check again.');
       }
-    );
+      throw err;
+    }
 
     const rawText = await res.text().catch(() => '');
     let json: PaystackVerifyResponse | null = null;

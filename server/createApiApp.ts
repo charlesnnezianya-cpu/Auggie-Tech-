@@ -335,7 +335,25 @@ async function buildAuthoritativeOrderDraft(
   if (!customerName || !email || !phone || !address || !city || !state || !country || !postalCode) {
     return { error: 'All required shipping fields must be provided.' };
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (
+    customerName.length > 120 ||
+    email.length > 160 ||
+    phone.length > 32 ||
+    address.length > 250 ||
+    city.length > 100 ||
+    state.length > 100 ||
+    country.length > 100 ||
+    postalCode.length > 32
+  ) {
+    return { error: 'One or more shipping fields exceed maximum allowed length.' };
+  }
+  if (!/^[A-Z]{2}$/.test(countryCode)) {
+    return { error: 'Please select a valid 2-letter destination country code.' };
+  }
+  if (phone.replace(/\D/g, '').length < 7) {
+    return { error: 'Please enter a valid international phone number.' };
+  }
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) {
     return { error: 'Please enter a valid email address.' };
   }
 
@@ -367,6 +385,19 @@ async function buildAuthoritativeOrderDraft(
     resolvedWithProduct?.product?.name?.trim() ||
     '3-in-1 Magnetic Wireless Charging Station';
   const resolvedVariant = resolvedWithProduct?.variant || null;
+  const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity)) || 1));
+
+  if (resolvedVariant) {
+    if (!resolvedVariant.inStock || resolvedVariant.stock <= 0) {
+      return { error: `Selected option (${resolvedVariant.variantKey}) is currently out of stock.` };
+    }
+    if (quantity > resolvedVariant.stock) {
+      return {
+        error: `Only ${resolvedVariant.stock} unit(s) available for ${resolvedVariant.variantKey}.`,
+      };
+    }
+  }
+
   const rawCatalogImg =
     resolvedVariant?.image || resolvedWithProduct?.product?.images?.[0] || null;
   const productImage =
@@ -382,7 +413,6 @@ async function buildAuthoritativeOrderDraft(
     resolvedVariant?.supplierPriceUsd && resolvedVariant.supplierPriceUsd > 0
       ? Number(resolvedVariant.supplierPriceUsd.toFixed(2))
       : 15.77;
-  const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity)) || 1));
 
   let internalLogisticName = 'CJ Packet Ordinary';
   let supplierShippingCostUsd = 0;
@@ -1338,7 +1368,7 @@ export function createApiApp(): Express {
   // Paystack Webhook route captures raw Buffer before express.json() for HMAC-SHA512 verification
   app.post(
     '/api/webhooks/paystack',
-    express.raw({ type: 'application/json' }),
+    express.raw({ type: 'application/json', limit: '256kb' }),
     async (req: Request, res: Response) => {
       try {
         const rawBody = Buffer.isBuffer((req as any).rawBody)
@@ -1393,7 +1423,7 @@ export function createApiApp(): Express {
   // CJ Webhook route captures raw Buffer before express.json() for HMAC-SHA256 verification
   app.post(
     '/api/webhooks/cj',
-    express.raw({ type: 'application/json' }),
+    express.raw({ type: 'application/json', limit: '256kb' }),
     async (req: Request, res: Response) => {
       try {
         const rawBody = Buffer.isBuffer((req as any).rawBody)
@@ -1552,13 +1582,18 @@ export function createApiApp(): Express {
     }
   );
 
-  app.use(express.json());
+  app.use(express.json({ limit: '256kb' }));
 
   // ------------------------------------------------------------------
   // Public CJdropshipping & Storefront Routes (Customer-Safe Only)
   // ------------------------------------------------------------------
 
-  app.get('/api/cj/status', async (_req: Request, res: Response) => {
+  app.get('/api/cj/status', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'cj-status', 30, 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many status requests. Please wait a moment.' });
+    }
     try {
       const status = await cjClient.checkStatus();
       return res.json(status);
@@ -1616,6 +1651,11 @@ export function createApiApp(): Express {
   app.get('/api/cj/product', handlePublicProduct);
 
   const handlePublicShipping = async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'public-shipping', 60, 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many shipping calculation requests. Please try again shortly.' });
+    }
     try {
       const countryCode = String(req.body?.countryCode || 'NG').trim().toUpperCase();
       const optionId = req.body?.optionId ? String(req.body.optionId).trim() : null;
@@ -1689,10 +1729,26 @@ export function createApiApp(): Express {
   app.post('/api/store/shipping', handlePublicShipping);
   app.post('/api/cj/shipping', handlePublicShipping);
 
-  app.get('/api/pricing/public', async (_req: Request, res: Response) => {
+  app.get('/api/pricing/public', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'pricing-public', 120, 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many pricing requests.' });
+    }
     try {
       const { pricing, fxSnapshot } = await getLiveSyncedPricingConfig();
-      return res.json({ pricing: toPublicPricing(pricing), fxRates: fxSnapshot });
+      const paystackMode = paystackClient.getMode();
+      return res.json({
+        pricing: toPublicPricing(pricing),
+        fxRates: fxSnapshot,
+        storeInfo: {
+          supportEmail: getSupportEmail(),
+          supportEmailConfigured: isSupportEmailExplicitlyConfigured(),
+          paystackConfigured: paystackClient.isConfigured(),
+          paystackMode,
+          paystackTestMode: paystackMode !== 'live',
+        },
+      });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to load pricing settings' });
     }
@@ -1707,6 +1763,11 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/payments/paystack/initialize', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'paystack-init', 25, 5 * 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many checkout attempts. Please wait a moment and try again.' });
+    }
     try {
       const config = paystackClient.getPublicConfig();
       if (!config.configured) {
@@ -1861,6 +1922,11 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/payments/paystack/verify', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'paystack-verify', 40, 5 * 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many verification requests. Please wait a moment.' });
+    }
     try {
       const reference = String(req.body?.reference || '').trim();
       const cancelled = Boolean(req.body?.cancelled === true);
@@ -1913,6 +1979,11 @@ export function createApiApp(): Express {
   });
 
   app.post('/api/orders/checkout', async (req: Request, res: Response) => {
+    const limit = checkRateLimit(req, 'orders-checkout', 25, 5 * 60 * 1000);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      return res.status(429).json({ error: 'Too many checkout requests. Please wait a moment.' });
+    }
     try {
       const body = req.body || {};
       const dryRun = Boolean(body.dryRun === true);

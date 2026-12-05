@@ -53,6 +53,9 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
   const displayPrice = priceConfigured ? formatUsd(unitDisplayUsd) : 'Price Pending';
   const originalPrice = formatUsd(unitOriginalUsd);
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
+  const variantOutOfStock = Boolean(
+    cjProduct && activeVariant && (!activeVariant.inStock || activeVariant.stock <= 0)
+  );
 
   const mergedSpecs = [
     ...(cjProduct?.specs || []).filter((s) => !/sku|cj/i.test(s.label)),
@@ -387,12 +390,18 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
           )}
           <button
             type="button"
-            disabled={!priceConfigured}
+            disabled={!priceConfigured || variantOutOfStock}
             onClick={onOrderNow}
             className="w-full sm:w-auto px-8 sm:px-12 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-cyan-600/40 inline-flex items-center justify-center gap-3 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Zap className="w-5 h-5 fill-current" />
-            <span>{priceConfigured ? 'ORDER NOW' : 'PRICE PENDING'}</span>
+            <span>
+              {variantOutOfStock
+                ? 'OUT OF STOCK'
+                : priceConfigured
+                  ? 'ORDER NOW'
+                  : 'PRICE PENDING'}
+            </span>
           </button>
         </div>
       </div>

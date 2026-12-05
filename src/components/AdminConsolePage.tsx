@@ -23,7 +23,14 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { PublicPricingConfig } from '../types';
-import { computeDiscountPercent, formatNgn, formatUsd } from '../lib/currency';
+import {
+  calculateOrderProfitBreakdown,
+  computeDiscountPercent,
+  formatNgn,
+  formatUsd,
+  REFERENCE_USD_TO_NGN_RATE,
+  roundNgnCustomerPrice,
+} from '../lib/currency';
 import { safeFetchJson } from '../lib/safeFetch';
 
 interface AdminPricingConfig extends PublicPricingConfig {
@@ -192,7 +199,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   >('all');
   const [loadingDash, setLoadingDash] = useState(false);
   const [savingPricing, setSavingPricing] = useState(false);
+  const [refreshingFx, setRefreshingFx] = useState(false);
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [paymentSearchQuery, setPaymentSearchQuery] = useState('');
+  const [ordersVisibleCount, setOrdersVisibleCount] = useState(25);
+  const [paymentsVisibleCount, setPaymentsVisibleCount] = useState(25);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [pricingDraft, setPricingDraft] = useState<AdminPricingConfig | null>(null);
@@ -211,6 +223,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [profitRegion, setProfitRegion] = useState<'NG' | 'INTL'>('NG');
   const [selectedCourierIdx, setSelectedCourierIdx] = useState(0);
   const [actionBusyRef, setActionBusyRef] = useState<string | null>(null);
+  const [reconcilingPayRef, setReconcilingPayRef] = useState<string | null>(null);
   const [selectedOrderModal, setSelectedOrderModal] = useState<any | null>(null);
   const [statusDraftMap, setStatusDraftMap] = useState<Record<string, string>>({});
   const [modalStatusDraft, setModalStatusDraft] = useState<string>('confirmed');
@@ -374,12 +387,73 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       setPricingDraft(result.data.pricing);
       setFeedbackMsg({
         type: 'success',
-        text: 'Selling prices, currency rates, and shipping configuration saved.',
+        text: 'Selling prices, FX sync, Paystack fees, and shipping configuration saved.',
       });
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err.message || 'Failed saving pricing.' });
     } finally {
       setSavingPricing(false);
+    }
+  };
+
+  const handleRefreshLiveFx = async (syncNgnPrice: boolean) => {
+    if (!adminToken) return;
+    setRefreshingFx(true);
+    setFeedbackMsg(null);
+    try {
+      const result = await safeFetchJson<any>('/api/admin/pricing/refresh-fx', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ syncNgnPrice }),
+      });
+      if (!result.ok || !result.data?.pricing) {
+        throw new Error(result.error || 'Failed refreshing live Google FX rates.');
+      }
+      setPricingDraft(result.data.pricing);
+      const ngnRateLive =
+        result.data.pricing.currencies?.find((c: any) => c.code === 'NGN')?.exchangeRateFromUsd ||
+        REFERENCE_USD_TO_NGN_RATE;
+      setFeedbackMsg({
+        type: 'success',
+        text: `Live FX synced (${result.data.pricing.fxSource || 'live'}: $1 = ₦${Number(ngnRateLive).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})${syncNgnPrice ? ` — NGN checkout updated to ${formatNgn(result.data.pricing.ngnPaymentAmount)}` : ''}.`,
+      });
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Unable to sync exchange rates.' });
+    } finally {
+      setRefreshingFx(false);
+    }
+  };
+
+  const handleReconcilePayment = async (reference: string) => {
+    if (!adminToken || !reference) return;
+    setReconcilingPayRef(reference);
+    setFeedbackMsg(null);
+    try {
+      const res = await safeFetchJson<any>('/api/admin/payments/reconcile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ reference }),
+      });
+      if (!res.ok || !res.data) {
+        throw new Error(res.error || 'Failed reconciling Paystack payment.');
+      }
+      setFeedbackMsg({
+        type: res.data.verified ? 'success' : 'error',
+        text: res.data.verified
+          ? `Payment ${reference} verified and synced to order ${res.data.order?.order_ref || ''}.`
+          : res.data.message || `Paystack status for ${reference}: ${res.data.paymentStatus}.`,
+      });
+      await loadDashboard(adminToken, true);
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Reconciliation request failed.' });
+    } finally {
+      setReconcilingPayRef(null);
     }
   };
 
@@ -736,7 +810,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const supplierShippingCost = activeCourier?.logisticPriceUsd || 0;
 
   const ngnEntry = pricingDraft?.currencies.find((c) => c.code === 'NGN');
-  const ngnRate = ngnEntry?.exchangeRateFromUsd || 1600;
+  const ngnRate = ngnEntry?.exchangeRateFromUsd || REFERENCE_USD_TO_NGN_RATE;
   const sellingNgn =
     pricingDraft?.ngnPaymentAmount && pricingDraft.ngnPaymentAmount > 0
       ? pricingDraft.ngnPaymentAmount
@@ -744,28 +818,44 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         ? ngnEntry.customSellingPrice
         : 0;
 
-  const displayUsd = pricingDraft?.displayPriceUsd ?? 31.5;
+  const displayUsd = pricingDraft?.displayPriceUsd ?? 37.0;
   const originalDisplayUsd = pricingDraft?.originalDisplayPriceUsd ?? 50.0;
   const displayDiscountPct = computeDiscountPercent(displayUsd, originalDisplayUsd);
 
-  const sellingUsd = sellingNgn > 0 && ngnRate > 0 ? sellingNgn / ngnRate : 0;
-  const customerShippingUsd = pricingDraft
-    ? pricingDraft.shippingPricingMode === 'cj_plus_markup'
-      ? supplierShippingCost + pricingDraft.shippingMarkupUsd
-      : profitRegion === 'NG'
-        ? pricingDraft.nigeriaShippingFeeUsd
-        : pricingDraft.internationalShippingFeeUsd
-    : 0;
-  const grossRevenueUsd = sellingUsd + customerShippingUsd;
-  const paymentFeeUsd =
-    pricingDraft && grossRevenueUsd > 0
-      ? grossRevenueUsd * (pricingDraft.paymentFeePercent / 100) + pricingDraft.paymentFeeFixedUsd
-      : 0;
-  const totalCostUsd = supplierProductCost + supplierShippingCost + paymentFeeUsd;
-  const netProfitUsd = grossRevenueUsd > 0 ? grossRevenueUsd - totalCostUsd : 0;
-  const marginPct = grossRevenueUsd > 0 ? (netProfitUsd / grossRevenueUsd) * 100 : 0;
+  const profitBreakdown = pricingDraft
+    ? calculateOrderProfitBreakdown({
+        pricing: pricingDraft,
+        region: profitRegion,
+        cjProductCostUsd: supplierProductCost,
+        cjShippingCostUsd: supplierShippingCost,
+      })
+    : null;
 
+  const sellingUsd = profitBreakdown?.sellingUsdEquivalent ?? 0;
+  const customerShippingUsd = profitBreakdown?.customerShippingUsd ?? 0;
+  const grossRevenueUsd = profitBreakdown?.grossRevenueUsd ?? 0;
+  const paystackFeeNgn = profitBreakdown?.paystackFeeNgn ?? 0;
+  const paystackFeeUsd = profitBreakdown?.paystackFeeUsd ?? 0;
+  const fxConversionCostUsd = profitBreakdown?.fxConversionCostUsd ?? 0;
+  const otherExpenseUsd = profitBreakdown?.otherBusinessExpenseUsd ?? 0;
+  const netProfitUsd = profitBreakdown?.netProfitUsd ?? 0;
+  const netProfitNgn = profitBreakdown?.netProfitNgn ?? 0;
+  const marginPct = profitBreakdown?.netMarginPct ?? 0;
+
+  const normalizedOrderSearch = orderSearchQuery.trim().toLowerCase();
   const filteredOrders = orders.filter((ord) => {
+    const matchesSearch =
+      !normalizedOrderSearch ||
+      String(ord.order_ref || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.customer_name || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.email || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.payment_reference || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.cj_order_id || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.tracking_number || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.city || '').toLowerCase().includes(normalizedOrderSearch) ||
+      String(ord.country || '').toLowerCase().includes(normalizedOrderSearch);
+    if (!matchesSearch) return false;
+
     if (orderFilter === 'all') return true;
     if (orderFilter === 'paid') return ord.payment_status === 'paid';
     if (orderFilter === 'awaiting_supplier') {
@@ -794,6 +884,18 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       );
     }
     return true;
+  });
+
+  const normalizedPaymentSearch = paymentSearchQuery.trim().toLowerCase();
+  const filteredPayments = paymentTransactions.filter((tx) => {
+    if (!normalizedPaymentSearch) return true;
+    return (
+      String(tx.payment_reference || '').toLowerCase().includes(normalizedPaymentSearch) ||
+      String(tx.order_ref || '').toLowerCase().includes(normalizedPaymentSearch) ||
+      String(tx.email || '').toLowerCase().includes(normalizedPaymentSearch) ||
+      String(tx.payment_status || '').toLowerCase().includes(normalizedPaymentSearch) ||
+      String(tx.gateway_response || '').toLowerCase().includes(normalizedPaymentSearch)
+    );
   });
 
   const unreadAlerts = adminNotifications.filter((n) => !n.is_read);
@@ -1175,39 +1277,54 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
             {activeTab === 'orders' && (
               <div className="space-y-5">
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <h3 className="text-sm font-bold text-white">Customer Orders & Supplier Settlement</h3>
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
-                      {[
-                        { id: 'all', label: 'All' },
-                        { id: 'paid', label: 'Paid' },
-                        { id: 'awaiting_supplier', label: 'Awaiting Supplier Pay' },
-                        { id: 'processing', label: 'Processing' },
-                        { id: 'shipped', label: 'Shipped' },
-                        { id: 'delivered', label: 'Delivered' },
-                        { id: 'issues', label: 'Issues' },
-                      ].map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setOrderFilter(f.id as any)}
-                          className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
-                            orderFilter === f.id
-                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="search"
+                        value={orderSearchQuery}
+                        onChange={(e) => {
+                          setOrderSearchQuery(e.target.value);
+                          setOrdersVisibleCount(25);
+                        }}
+                        placeholder="Search ref, customer, email, tracking..."
+                        className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 w-full sm:w-64"
+                      />
                     </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    {[
+                      { id: 'all', label: 'All' },
+                      { id: 'paid', label: 'Paid' },
+                      { id: 'awaiting_supplier', label: 'Awaiting Supplier Pay' },
+                      { id: 'processing', label: 'Processing' },
+                      { id: 'shipped', label: 'Shipped' },
+                      { id: 'delivered', label: 'Delivered' },
+                      { id: 'issues', label: 'Issues' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          setOrderFilter(f.id as any);
+                          setOrdersVisibleCount(25);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
+                          orderFilter === f.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
                   </div>
 
                   {filteredOrders.length === 0 ? (
-                    <p className="text-xs text-slate-400">No orders match this filter.</p>
+                    <p className="text-xs text-slate-400">No orders match your filter or search query.</p>
                   ) : (
                     <div className="space-y-3">
-                      {filteredOrders.map((ord) => {
+                      {filteredOrders.slice(0, ordersVisibleCount).map((ord) => {
                         const supMeta = getSupplierStatusMeta(ord);
                         const supDueUsd = getOrderSupplierDueUsd(ord);
                         return (
@@ -1256,7 +1373,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                 <span>
                                   Display:{' '}
                                   <strong className="text-white">
-                                    ${((ord.usd_display_price || 31.5) * (ord.quantity || 1)).toFixed(2)} USD
+                                    ${((ord.usd_display_price || 37.0) * (ord.quantity || 1)).toFixed(2)} USD
                                   </strong>
                                 </span>
                                 <span>
@@ -1470,6 +1587,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                           </div>
                         );
                       })}
+                      {filteredOrders.length > ordersVisibleCount && (
+                        <div className="pt-2 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setOrdersVisibleCount((c) => c + 25)}
+                            className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-cyan-400 text-xs font-bold text-slate-200"
+                          >
+                            Load More Orders ({filteredOrders.length - ordersVisibleCount} remaining)
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1506,20 +1634,30 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
             {/* PAYMENTS LEDGER TAB */}
             {activeTab === 'payments' && (
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-white">Paystack Payment Transactions Ledger</h3>
                     <p className="text-xs text-slate-400 mt-0.5">
                       All initialized, succeeded, failed, abandoned, and cancelled Paystack checkout attempts.
                     </p>
                   </div>
+                  <input
+                    type="search"
+                    value={paymentSearchQuery}
+                    onChange={(e) => {
+                      setPaymentSearchQuery(e.target.value);
+                      setPaymentsVisibleCount(25);
+                    }}
+                    placeholder="Search Paystack ref, order, email..."
+                    className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 w-full sm:w-64"
+                  />
                 </div>
 
-                {paymentTransactions.length === 0 ? (
-                  <p className="text-xs text-slate-400">No Paystack transactions recorded yet.</p>
+                {filteredPayments.length === 0 ? (
+                  <p className="text-xs text-slate-400">No Paystack transactions match your filter.</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {paymentTransactions.map((tx) => (
+                    {filteredPayments.slice(0, paymentsVisibleCount).map((tx) => (
                       <div
                         key={tx.payment_reference}
                         className="bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
@@ -1550,16 +1688,39 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                             {tx.gateway_response ? ` · ${tx.gateway_response}` : ''}
                           </p>
                         </div>
-                        <div className="text-right font-mono shrink-0">
-                          <p className="text-white font-bold">
-                            {tx.currency} {(Number(tx.amount_kobo || 0) / 100).toLocaleString()}
-                          </p>
-                          <p className="text-[10px] text-slate-500">
-                            {new Date(tx.paid_at || tx.updated_at).toLocaleString()}
-                          </p>
+                        <div className="flex items-center gap-3 shrink-0">
+                          {tx.payment_status !== 'paid' && (
+                            <button
+                              type="button"
+                              disabled={reconcilingPayRef === tx.payment_reference}
+                              onClick={() => handleReconcilePayment(tx.payment_reference)}
+                              className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/25 font-bold text-[11px]"
+                            >
+                              {reconcilingPayRef === tx.payment_reference ? 'Checking...' : 'Reconcile'}
+                            </button>
+                          )}
+                          <div className="text-right font-mono">
+                            <p className="text-white font-bold">
+                              {tx.currency} {(Number(tx.amount_kobo || 0) / 100).toLocaleString()}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              {new Date(tx.paid_at || tx.updated_at).toLocaleString()}
+                            </p>
+                          </div>
                         </div>
                       </div>
                     ))}
+                    {filteredPayments.length > paymentsVisibleCount && (
+                      <div className="pt-2 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => setPaymentsVisibleCount((c) => c + 25)}
+                          className="px-4 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-cyan-400 text-xs font-bold text-slate-200"
+                        >
+                          Load More Payments ({filteredPayments.length - paymentsVisibleCount} remaining)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1819,11 +1980,22 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   onSubmit={handleSavePricing}
                   className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5"
                 >
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Customer Selling Price & Shipping</h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Storefront USD display ($31.50 / $50.00 / 37% OFF) is stored separately from Paystack NGN checkout (₦44,000 NGN). Supplier cost updates never overwrite your selling price.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Customer Selling Price, Live FX & Paystack Fees</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Storefront USD display ($37.00 / $50.00 / 26% OFF) stays synced with live Google exchange rates to Paystack NGN checkout (~₦50,000 NGN). Supplier cost updates never overwrite your selling price.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={refreshingFx}
+                      onClick={() => handleRefreshLiveFx(true)}
+                      className="px-3 py-2 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/25 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingFx ? 'animate-spin' : ''}`} />
+                      <span>{refreshingFx ? 'Syncing FX...' : 'Sync Live FX'}</span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1836,17 +2008,26 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         step="0.01"
                         min="0.01"
                         required
-                        placeholder="31.50"
+                        placeholder="37.00"
                         value={pricingDraft.displayPriceUsd ?? ''}
                         onChange={(e) => {
                           const val = e.target.value === '' ? 0 : Number(e.target.value);
-                          const updatedCurrencies = pricingDraft.currencies.map((c) =>
-                            c.code === 'USD' ? { ...c, customSellingPrice: val > 0 ? val : null } : c
-                          );
+                          const autoNgn =
+                            pricingDraft.autoSyncNgnFromFx && val > 0 && ngnRate > 0
+                              ? roundNgnCustomerPrice(val * ngnRate)
+                              : pricingDraft.ngnPaymentAmount;
+                          const updatedCurrencies = pricingDraft.currencies.map((c) => {
+                            if (c.code === 'USD') return { ...c, customSellingPrice: val > 0 ? val : null };
+                            if (c.code === 'NGN' && pricingDraft.autoSyncNgnFromFx && val > 0) {
+                              return { ...c, customSellingPrice: autoNgn };
+                            }
+                            return c;
+                          });
                           setPricingDraft({
                             ...pricingDraft,
                             displayPriceUsd: val,
                             baseSellingPriceUsd: val > 0 ? val : null,
+                            ngnPaymentAmount: autoNgn,
                             currencies: updatedCurrencies,
                           });
                         }}
@@ -1888,7 +2069,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         step="1"
                         min="100"
                         required
-                        placeholder="44000"
+                        placeholder="50000"
                         value={pricingDraft.ngnPaymentAmount ?? ''}
                         onChange={(e) => {
                           const val = e.target.value === '' ? 0 : Number(e.target.value);
@@ -1903,6 +2084,20 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         }}
                         className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 text-white text-sm font-mono focus:outline-none focus:border-emerald-400"
                       />
+                      <label className="inline-flex items-center gap-1.5 mt-1.5 text-[10px] text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(pricingDraft.autoSyncNgnFromFx ?? true)}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              autoSyncNgnFromFx: e.target.checked,
+                            })
+                          }
+                          className="accent-cyan-400"
+                        />
+                        <span>Auto-round NGN from live FX rate</span>
+                      </label>
                     </div>
                   </div>
 
@@ -1969,9 +2164,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   </div>
 
                   <div>
-                    <p className="text-xs font-bold text-slate-300 mb-2">
-                      Exchange Rate Reference (for NGN-to-USD Profit Estimate & Shipping Conversion)
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <p className="text-xs font-bold text-slate-300">
+                        Exchange Rate Reference (for NGN-to-USD Profit Estimate & Shipping Conversion)
+                      </p>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        Source: <strong className="text-cyan-300">{pricingDraft.fxSource || 'fallback'}</strong>
+                        {pricingDraft.fxLastSyncedAt
+                          ? ` · ${new Date(pricingDraft.fxLastSyncedAt).toLocaleString()}`
+                          : ''}
+                      </span>
+                    </div>
                     <div className="space-y-2">
                       {pricingDraft.currencies.map((cur, idx) => (
                         <div
@@ -2043,41 +2246,177 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-800">
-                    <div>
-                      <label className="block text-xs text-slate-400 mb-1">
-                        Payment Processing Fee (%)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        value={pricingDraft.paymentFeePercent}
-                        onChange={(e) =>
-                          setPricingDraft({
-                            ...pricingDraft,
-                            paymentFeePercent: Number(e.target.value),
-                          })
-                        }
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
-                      />
+                  {/* Paystack Fees, FX Spread & Operating Expense */}
+                  <div className="space-y-3 pt-3 border-t border-slate-800">
+                    <p className="text-xs font-bold text-slate-300">
+                      Paystack Processing Fees, Settlement Spread & Operating Expenses
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          NG Local Fee (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          value={pricingDraft.paystackLocalFeePercent ?? 1.5}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackLocalFeePercent: Number(e.target.value),
+                              paymentFeePercent: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          NG Fixed Fee (₦)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={pricingDraft.paystackLocalFeeFixedNgn ?? 100}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackLocalFeeFixedNgn: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          NG Fee Cap (₦)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={pricingDraft.paystackLocalFeeCapNgn ?? 2000}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackLocalFeeCapNgn: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Waiver Under (₦)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={pricingDraft.paystackLocalFeeWaiverThresholdNgn ?? 2500}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackLocalFeeWaiverThresholdNgn: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
                     </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Intl Card Fee (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          value={pricingDraft.paystackIntlFeePercent ?? 3.9}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackIntlFeePercent: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Intl Fixed Fee (₦)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={pricingDraft.paystackIntlFeeFixedNgn ?? 100}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              paystackIntlFeeFixedNgn: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          FX Settlement Spread (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          value={pricingDraft.fxConversionFeePercent ?? 0}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              fxConversionFeePercent: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Other Expense ($ USD)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={pricingDraft.otherBusinessExpenseUsd ?? 0}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              otherBusinessExpenseUsd: Number(e.target.value),
+                            })
+                          }
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">
-                        Payment Fixed Fee (USD)
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Other Business Expense Label
                       </label>
                       <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={pricingDraft.paymentFeeFixedUsd}
+                        type="text"
+                        maxLength={80}
+                        value={pricingDraft.otherBusinessExpenseLabel ?? 'Ads, Packaging & Ops'}
                         onChange={(e) =>
                           setPricingDraft({
                             ...pricingDraft,
-                            paymentFeeFixedUsd: Number(e.target.value),
+                            otherBusinessExpenseLabel: e.target.value,
                           })
                         }
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs font-mono"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs"
                       />
                     </div>
                   </div>
@@ -2167,7 +2506,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       </span>
                     </div>
                     <div className="flex justify-between text-slate-300">
-                      <span>Paystack NGN (USD eq.):</span>
+                      <span>Paystack NGN (USD @ ₦{ngnRate.toLocaleString('en-US', { maximumFractionDigits: 2 })}):</span>
                       <span className="text-white">${sellingUsd.toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between text-slate-300">
@@ -2182,15 +2521,31 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       <span>− CJ Supplier Shipping:</span>
                       <span>${supplierShippingCost.toFixed(2)}</span>
                     </div>
-                    <div className="flex justify-between text-rose-300">
-                      <span>− Est. Payment Fee:</span>
-                      <span>${paymentFeeUsd.toFixed(2)}</span>
+                    <div className="flex justify-between text-rose-300 gap-2">
+                      <span className="truncate" title={profitBreakdown?.paystackFeeRuleLabel}>
+                        − Paystack Fee ({profitBreakdown?.paystackFeeRuleLabel || 'NGN'}):
+                      </span>
+                      <span className="shrink-0">
+                        ₦{paystackFeeNgn.toLocaleString()} (${paystackFeeUsd.toFixed(2)})
+                      </span>
                     </div>
+                    {fxConversionCostUsd > 0 && (
+                      <div className="flex justify-between text-rose-300">
+                        <span>− FX Settlement Spread ({pricingDraft.fxConversionFeePercent || 0}%):</span>
+                        <span>${fxConversionCostUsd.toFixed(2)}</span>
+                      </div>
+                    )}
+                    {otherExpenseUsd > 0 && (
+                      <div className="flex justify-between text-rose-300">
+                        <span>− {pricingDraft.otherBusinessExpenseLabel || 'Other Expenses'}:</span>
+                        <span>${otherExpenseUsd.toFixed(2)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-sm font-black pt-3 border-t border-slate-800">
                       <span className="text-slate-200">Estimated Net Profit:</span>
                       <span className={netProfitUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                         {grossRevenueUsd > 0
-                          ? `$${netProfitUsd.toFixed(2)} (${marginPct.toFixed(1)}%)`
+                          ? `$${netProfitUsd.toFixed(2)} (${formatNgn(netProfitNgn)} · ${marginPct.toFixed(1)}%)`
                           : 'Set Selling Price'}
                       </span>
                     </div>
@@ -2392,7 +2747,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                 <p className="text-slate-300">
                   USD Display:{' '}
                   <span className="text-white font-bold">
-                    ${((selectedOrderModal.usd_display_price || 31.5) * (selectedOrderModal.quantity || 1)).toFixed(2)}
+                    ${((selectedOrderModal.usd_display_price || 37.0) * (selectedOrderModal.quantity || 1)).toFixed(2)}
                   </span>{' '}
                   <span className="text-slate-500 line-through">
                     ${((selectedOrderModal.original_usd_price || 50) * (selectedOrderModal.quantity || 1)).toFixed(2)}

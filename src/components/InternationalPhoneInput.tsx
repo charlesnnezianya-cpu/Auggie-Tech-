@@ -45,6 +45,15 @@ export const InternationalPhoneInput: React.FC<InternationalPhoneInputProps> = (
     return isValidPhoneNumber(fullNumber, country.code as any);
   };
 
+  useEffect(() => {
+    if ((value || '').trim()) return;
+    const matched = WORLD_COUNTRIES.find((c) => c.code === defaultCountryCode);
+    if (matched && matched.code !== selectedCountry.code) {
+      setSelectedCountry(matched);
+      onChange(value, matched, false);
+    }
+  }, [defaultCountryCode]);
+
   const handleSelectCountry = (country: Country) => {
     setSelectedCountry(country);
     setIsOpen(false);
@@ -77,6 +86,7 @@ export const InternationalPhoneInput: React.FC<InternationalPhoneInputProps> = (
         <input
           type="tel"
           required
+          maxLength={32}
           placeholder="801 234 5678"
           value={value}
           onChange={handlePhoneChange}

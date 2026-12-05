@@ -187,6 +187,7 @@ function parsePriceNumber(val: unknown): number {
 
 const TOKEN_CACHE_FILE = path.join('/tmp', 'auggie_cj_token_cache.json');
 const PRODUCT_CACHE_FILE = path.join('/tmp', 'auggie_cj_product_cache.json');
+const CJ_REQUEST_TIMEOUT_MS = 12000;
 
 class CJTokenManager {
   private accessToken: string | null = null;
@@ -286,6 +287,16 @@ class CJTokenManager {
     }
   }
 
+  private isExpiredTokenResponse(status: number, json: any): boolean {
+    const code = Number(json?.code);
+    const msg = String(json?.message || '');
+    return (
+      status === 401 ||
+      [1600001, 1600002, 1600003].includes(code) ||
+      /access\s*token.*(expired|invalid)/i.test(msg)
+    );
+  }
+
   private async cjFetchJson(url: string, init: RequestInit): Promise<any> {
     const task = async (): Promise<any> => {
       const executeOnce = async (): Promise<{ status: number; ok: boolean; json: any }> => {
@@ -294,7 +305,18 @@ class CJTokenManager {
           await new Promise((resolve) => setTimeout(resolve, waitMs));
         }
         this.lastCjCallAt = Date.now();
-        const res = await fetch(url, init);
+        let res: globalThis.Response;
+        try {
+          res = await fetch(url, {
+            ...init,
+            signal: init.signal || AbortSignal.timeout(CJ_REQUEST_TIMEOUT_MS),
+          });
+        } catch (err: any) {
+          if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+            throw new Error('CJdropshipping API request timed out.');
+          }
+          throw err;
+        }
         const text = await res.text();
         let json: any = null;
         try {
@@ -311,15 +333,13 @@ class CJTokenManager {
         attempt = await executeOnce();
       }
       const isAuthEndpoint = url.includes('/authentication/');
-      const tokenExpired =
-        !isAuthEndpoint &&
-        (attempt.status === 401 ||
-          [1600001, 1600002, 1600003].includes(Number(attempt.json?.code)));
-      if (tokenExpired) {
+      if (!isAuthEndpoint && this.isExpiredTokenResponse(attempt.status, attempt.json)) {
         this.invalidateCachedToken();
       }
       if (!attempt.ok && !attempt.json) {
-        throw new Error(`CJ API HTTP error: ${attempt.status}`);
+        const httpErr: any = new Error(`CJ API HTTP error: ${attempt.status}`);
+        httpErr.status = attempt.status;
+        throw httpErr;
       }
       return attempt.json;
     };
@@ -327,6 +347,39 @@ class CJTokenManager {
     const next = this.cjQueue.then(task, task);
     this.cjQueue = next.catch(() => undefined);
     return next;
+  }
+
+  private async cjAuthorizedFetchJson(
+    url: string,
+    init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }
+  ): Promise<any> {
+    let token = await this.getAccessToken(false);
+    const runWithToken = (activeToken: string) =>
+      this.cjFetchJson(url, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(init.headers || {}),
+          'CJ-Access-Token': activeToken,
+        },
+      });
+
+    try {
+      const json = await runWithToken(token);
+      if (this.isExpiredTokenResponse(200, json)) {
+        this.invalidateCachedToken();
+        token = await this.getAccessToken(true);
+        return await runWithToken(token);
+      }
+      return json;
+    } catch (err: any) {
+      if (err?.status === 401) {
+        this.invalidateCachedToken();
+        token = await this.getAccessToken(true);
+        return await runWithToken(token);
+      }
+      throw err;
+    }
   }
 
   public async getAccessToken(forceRefresh = false): Promise<string> {
@@ -512,18 +565,12 @@ class CJTokenManager {
       // Ignore disk cache read failure
     }
 
-    const token = await this.getAccessToken();
-
     const queryEndpoint = async (paramName: 'productSku' | 'variantSku' | 'pid', value: string) => {
       const url = new URL('https://developers.cjdropshipping.com/api2.0/v1/product/query');
       url.searchParams.set(paramName, value);
       url.searchParams.set('features', 'enable_inventory');
-      const json = await this.cjFetchJson(url.toString(), {
+      const json = await this.cjAuthorizedFetchJson(url.toString(), {
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'CJ-Access-Token': token,
-        },
       });
       if (json?.code === 200 && json?.result && json?.data) {
         return json.data;
@@ -569,9 +616,8 @@ class CJTokenManager {
       try {
         const varUrl = new URL('https://developers.cjdropshipping.com/api2.0/v1/product/variant/query');
         varUrl.searchParams.set('pid', pid);
-        const varJson = await this.cjFetchJson(varUrl.toString(), {
+        const varJson = await this.cjAuthorizedFetchJson(varUrl.toString(), {
           method: 'GET',
-          headers: { 'Content-Type': 'application/json', 'CJ-Access-Token': token },
         });
         if (varJson?.code === 200 && Array.isArray(varJson?.data) && varJson.data.length > rawVariants.length) {
           rawVariants = varJson.data;
@@ -596,9 +642,8 @@ class CJTokenManager {
       try {
         const sUrl = new URL('https://developers.cjdropshipping.com/api2.0/v1/product/stock/queryByVid');
         sUrl.searchParams.set('vid', vid);
-        const sJson = await this.cjFetchJson(sUrl.toString(), {
+        const sJson = await this.cjAuthorizedFetchJson(sUrl.toString(), {
           method: 'GET',
-          headers: { 'Content-Type': 'application/json', 'CJ-Access-Token': token },
         });
         if (sJson?.code === 200 && Array.isArray(sJson?.data)) {
           const total = sJson.data.reduce(
@@ -802,15 +847,10 @@ class CJTokenManager {
       return cached.data;
     }
 
-    const token = await this.getAccessToken();
-    const json = await this.cjFetchJson(
+    const json = await this.cjAuthorizedFetchJson(
       'https://developers.cjdropshipping.com/api2.0/v1/logistic/freightCalculate',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'CJ-Access-Token': token,
-        },
         body: JSON.stringify({
           startCountryCode: startCode,
           endCountryCode: endCode,
@@ -886,7 +926,6 @@ class CJTokenManager {
       throw new Error('A valid CJ variant ID (vid) is required for CJdropshipping order creation.');
     }
 
-    const token = await this.getAccessToken();
     const orderPayload = this.buildCreateOrderV3Payload(params);
     const payType = orderPayload.payType;
 
@@ -894,14 +933,10 @@ class CJTokenManager {
       `[CJ Client] Creating order ${params.orderNumber} in CJdropshipping (payType: ${payType}, vid: ${vid})...`
     );
 
-    const json = await this.cjFetchJson(
+    const json = await this.cjAuthorizedFetchJson(
       'https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrderV3',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'CJ-Access-Token': token,
-        },
         body: JSON.stringify(orderPayload),
       }
     );
@@ -963,15 +998,10 @@ class CJTokenManager {
     raw?: any;
     error?: string;
   }> {
-    const token = await this.getAccessToken();
-    const json = await this.cjFetchJson(
+    const json = await this.cjAuthorizedFetchJson(
       'https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/getBalance',
       {
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'CJ-Access-Token': token,
-        },
       }
     );
 
@@ -1006,16 +1036,11 @@ class CJTokenManager {
     if (!cleanId) {
       throw new Error('CJ Order ID is required for balance payment.');
     }
-    const token = await this.getAccessToken();
     console.log(`[CJ Client] Paying CJ order ${cleanId} with CJ Wallet balance...`);
-    const json = await this.cjFetchJson(
+    const json = await this.cjAuthorizedFetchJson(
       'https://developers.cjdropshipping.com/api2.0/v1/shopping/pay/payBalance',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'CJ-Access-Token': token,
-        },
         body: JSON.stringify({ orderId: cleanId }),
       }
     );
@@ -1041,16 +1066,11 @@ class CJTokenManager {
    * Query CJ order details & tracking number by CJ Order ID.
    */
   public async getOrderDetail(cjOrderId: string) {
-    const token = await this.getAccessToken();
     const url = new URL('https://developers.cjdropshipping.com/api2.0/v1/shopping/order/getOrderDetail');
     url.searchParams.set('orderId', cjOrderId.trim());
 
-    return this.cjFetchJson(url.toString(), {
+    return this.cjAuthorizedFetchJson(url.toString(), {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'CJ-Access-Token': token,
-      },
     });
   }
 
@@ -1058,16 +1078,11 @@ class CJTokenManager {
    * Query live tracking milestones from CJ Logistics by tracking number.
    */
   public async getTrackInfo(trackNumber: string) {
-    const token = await this.getAccessToken();
     const url = new URL('https://developers.cjdropshipping.com/api2.0/v1/logistic/getTrackInfo');
     url.searchParams.set('trackNumber', trackNumber.trim());
 
-    return this.cjFetchJson(url.toString(), {
+    return this.cjAuthorizedFetchJson(url.toString(), {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'CJ-Access-Token': token,
-      },
     });
   }
 
@@ -1075,18 +1090,13 @@ class CJTokenManager {
    * Product retrieval / search (CJ Catalog v2)
    */
   public async searchProducts(keyWord: string = 'wireless charger', page: number = 1, size: number = 10) {
-    const token = await this.getAccessToken();
     const url = new URL('https://developers.cjdropshipping.com/api2.0/v1/product/listV2');
     url.searchParams.set('keyWord', keyWord);
     url.searchParams.set('page', String(page));
     url.searchParams.set('size', String(size));
 
-    return this.cjFetchJson(url.toString(), {
+    return this.cjAuthorizedFetchJson(url.toString(), {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'CJ-Access-Token': token,
-      },
     });
   }
 
@@ -1198,12 +1208,12 @@ class CJTokenManager {
     }
 
     try {
-      await this.getAccessToken(true);
+      await this.getAccessToken(false);
       baseResult.config.openIdAvailable = Boolean(this.getOpenId());
       baseResult.checks.authentication = {
         ok: true,
         openIdResolved: Boolean(this.getOpenId()),
-        message: 'Authenticated with CJdropshipping API v2.0 (read-only session token issued).',
+        message: 'Authenticated with CJdropshipping API v2.0 (cached/valid read-only session token).',
       };
     } catch (err: any) {
       baseResult.checks.authentication = {

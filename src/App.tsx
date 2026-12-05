@@ -4,10 +4,17 @@ import { HomePage } from './components/HomePage';
 import { FeaturesPage } from './components/FeaturesPage';
 import { TrackOrderPage } from './components/TrackOrderPage';
 import { CheckoutModal } from './components/CheckoutModal';
+import { StoreFooter } from './components/StoreFooterModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { auggieProduct } from './data/productData';
 import { DEFAULT_PUBLIC_PRICING } from './lib/currency';
 import { safeFetchJson } from './lib/safeFetch';
-import { CJProductPublic, PublicPricingConfig, SupportedCurrency } from './types';
+import {
+  CJProductPublic,
+  PublicPricingConfig,
+  PublicStoreInfo,
+  SupportedCurrency,
+} from './types';
 
 const AdminConsolePage = lazy(() =>
   import('./components/AdminConsolePage').then((m) => ({ default: m.AdminConsolePage }))
@@ -19,9 +26,11 @@ export default function App() {
   );
   const [currentPage, setCurrentPage] = useState<'home' | 'features' | 'track'>('home');
   const [pricing, setPricing] = useState<PublicPricingConfig>(DEFAULT_PUBLIC_PRICING);
+  const [storeInfo, setStoreInfo] = useState<PublicStoreInfo | null>(null);
   const currency: SupportedCurrency = 'USD';
   const [cjProduct, setCjProduct] = useState<CJProductPublic | null>(null);
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
+  const [storeSyncError, setStoreSyncError] = useState(false);
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [orderQuantity, setOrderQuantity] = useState(1);
@@ -99,6 +108,7 @@ export default function App() {
   // Load customer-safe storefront product details & public pricing settings
   const refreshPublicStorefront = async () => {
     try {
+      setStoreSyncError(false);
       const [prodRes, priceRes] = await Promise.all([
         safeFetchJson<any>('/api/store/product'),
         safeFetchJson<any>('/api/pricing/public'),
@@ -111,8 +121,17 @@ export default function App() {
       if (priceRes.ok && priceRes.data?.pricing) {
         setPricing(priceRes.data.pricing);
       }
+
+      if (priceRes.ok && priceRes.data?.storeInfo) {
+        setStoreInfo(priceRes.data.storeInfo);
+      }
+
+      if (!prodRes.ok && !priceRes.ok) {
+        setStoreSyncError(true);
+      }
     } catch (err) {
       console.warn('Storefront sync notice:', err);
+      setStoreSyncError(true);
     }
   };
 
@@ -124,21 +143,23 @@ export default function App() {
 
   if (isPrivateAdminRoute) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#020617] text-slate-300 flex items-center justify-center text-sm">
-            Loading...
-          </div>
-        }
-      >
-        <AdminConsolePage
-          onExitAdmin={() => {
-            window.history.pushState({}, '', '/');
-            setIsPrivateAdminRoute(false);
-            refreshPublicStorefront();
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#020617] text-slate-300 flex items-center justify-center text-sm">
+              Loading...
+            </div>
+          }
+        >
+          <AdminConsolePage
+            onExitAdmin={() => {
+              window.history.pushState({}, '', '/');
+              setIsPrivateAdminRoute(false);
+              refreshPublicStorefront();
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -148,112 +169,137 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white font-sans overflow-x-clip w-full max-w-full">
-      <Navbar
-        currentPage={currentPage}
-        onNavigate={(page) => {
-          setCurrentPage(page);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-      />
+    <ErrorBoundary>
+      <div className="min-h-screen flex flex-col bg-slate-950 text-white font-sans overflow-x-clip w-full max-w-full">
+        <Navbar
+          currentPage={currentPage}
+          onNavigate={(page) => {
+            setCurrentPage(page);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
 
-      {paymentBanner && (
-        <div className="fixed top-20 inset-x-4 z-40 max-w-xl mx-auto">
-          <div
-            className={`px-4 py-3 rounded-2xl border shadow-2xl text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md ${
-              paymentBanner.type === 'success'
-                ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
-                : 'bg-rose-950/90 border-rose-500/40 text-rose-200'
-            }`}
-          >
-            <span className="flex-1 min-w-[200px]">{paymentBanner.text}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              {paymentBanner.retryRef && (
+        {paymentBanner && (
+          <div className="fixed top-20 inset-x-4 z-40 max-w-xl mx-auto">
+            <div
+              className={`px-4 py-3 rounded-2xl border shadow-2xl text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md ${
+                paymentBanner.type === 'success'
+                  ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/90 border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <span className="flex-1 min-w-[200px]">{paymentBanner.text}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {paymentBanner.retryRef && (
+                  <button
+                    type="button"
+                    disabled={Boolean(paymentBanner.retrying)}
+                    onClick={() => verifyRedirectPaymentRef(paymentBanner.retryRef!)}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                  >
+                    {paymentBanner.retrying ? 'Verifying...' : 'Retry Verification'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={Boolean(paymentBanner.retrying)}
-                  onClick={() => verifyRedirectPaymentRef(paymentBanner.retryRef!)}
-                  className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                  onClick={() => setPaymentBanner(null)}
+                  className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-[11px] font-bold"
                 >
-                  {paymentBanner.retrying ? 'Verifying...' : 'Retry Verification'}
+                  Dismiss
                 </button>
-              )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {storeSyncError && !paymentBanner && (
+          <div className="fixed bottom-4 right-4 z-40 max-w-sm">
+            <div className="px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-amber-500/40 text-amber-200 text-xs shadow-2xl flex items-center gap-3 backdrop-blur-md">
+              <span>Live catalog sync unavailable.</span>
               <button
                 type="button"
-                onClick={() => setPaymentBanner(null)}
-                className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-[11px] font-bold"
+                onClick={refreshPublicStorefront}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-bold shrink-0"
               >
-                Dismiss
+                Retry
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      <main>
-        {currentPage === 'home' && (
-          <HomePage
-            product={auggieProduct}
-            cjProduct={cjProduct}
-            selectedVariantIdx={selectedVariantIdx}
-            onSelectVariant={setSelectedVariantIdx}
-            pricing={pricing}
-            currency={currency}
-            onOrderNow={handleOrderNow}
-            onNavigateToFeatures={() => {
-              setCurrentPage('features');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
         )}
 
-        {currentPage === 'features' && (
-          <FeaturesPage
-            product={auggieProduct}
-            cjProduct={cjProduct}
-            selectedVariantIdx={selectedVariantIdx}
-            onSelectVariant={setSelectedVariantIdx}
-            pricing={pricing}
-            currency={currency}
-            onBackToHome={() => {
-              setCurrentPage('home');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            onOrderNow={() => {
-              setOrderQuantity(1);
-              setCheckoutOpen(true);
-            }}
-          />
-        )}
+        <main className="flex-1">
+          {currentPage === 'home' && (
+            <HomePage
+              product={auggieProduct}
+              cjProduct={cjProduct}
+              selectedVariantIdx={selectedVariantIdx}
+              onSelectVariant={setSelectedVariantIdx}
+              pricing={pricing}
+              currency={currency}
+              onOrderNow={handleOrderNow}
+              onNavigateToFeatures={() => {
+                setCurrentPage('features');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
 
-        {currentPage === 'track' && (
-          <TrackOrderPage
-            pricing={pricing}
-            initialOrderRef={trackOrderPrefill}
-            onBackToHome={() => {
-              setCurrentPage('home');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        )}
-      </main>
+          {currentPage === 'features' && (
+            <FeaturesPage
+              product={auggieProduct}
+              cjProduct={cjProduct}
+              selectedVariantIdx={selectedVariantIdx}
+              onSelectVariant={setSelectedVariantIdx}
+              pricing={pricing}
+              currency={currency}
+              onBackToHome={() => {
+                setCurrentPage('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onOrderNow={() => {
+                setOrderQuantity(1);
+                setCheckoutOpen(true);
+              }}
+            />
+          )}
 
-      <CheckoutModal
-        isOpen={checkoutOpen}
-        onClose={() => setCheckoutOpen(false)}
-        product={auggieProduct}
-        cjProduct={cjProduct}
-        selectedVariantIdx={selectedVariantIdx}
-        onSelectVariant={setSelectedVariantIdx}
-        quantity={orderQuantity}
-        pricing={pricing}
-        currency={currency}
-        onTrackOrder={(ref) => {
-          setTrackOrderPrefill(ref);
-          setCurrentPage('track');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-      />
-    </div>
+          {currentPage === 'track' && (
+            <TrackOrderPage
+              pricing={pricing}
+              initialOrderRef={trackOrderPrefill}
+              onBackToHome={() => {
+                setCurrentPage('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
+        </main>
+
+        <StoreFooter
+          storeInfo={storeInfo}
+          onNavigateTrackOrder={() => {
+            setCurrentPage('track');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+
+        <CheckoutModal
+          isOpen={checkoutOpen}
+          onClose={() => setCheckoutOpen(false)}
+          product={auggieProduct}
+          cjProduct={cjProduct}
+          selectedVariantIdx={selectedVariantIdx}
+          onSelectVariant={setSelectedVariantIdx}
+          quantity={orderQuantity}
+          pricing={pricing}
+          currency={currency}
+          onTrackOrder={(ref) => {
+            setTrackOrderPrefill(ref);
+            setCurrentPage('track');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      </div>
+    </ErrorBoundary>
   );
 }
