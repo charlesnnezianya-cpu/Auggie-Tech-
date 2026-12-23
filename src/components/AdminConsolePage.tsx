@@ -2261,6 +2261,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                   ...pricingDraft,
                                   ngnPaymentAmount:
                                     cur.code === 'NGN' && val !== null ? val : pricingDraft.ngnPaymentAmount,
+                                  ngnChargeConfirmed:
+                                    cur.code === 'NGN'
+                                      ? val !== null && val > 0
+                                        ? Boolean(pricingDraft.ngnChargeConfirmed)
+                                        : false
+                                      : pricingDraft.ngnChargeConfirmed,
                                   displayPriceUsd:
                                     cur.code === 'USD' && val !== null ? val : pricingDraft.displayPriceUsd,
                                   currencies: updated,

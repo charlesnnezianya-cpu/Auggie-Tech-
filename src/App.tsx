@@ -270,6 +270,7 @@ export default function App() {
           onSelectVariant={setSelectedVariantIdx}
           quantity={orderQuantity}
           pricing={pricing}
+          onPricingUpdated={setPricing}
           currency={currency}
           onTrackOrder={(ref) => {
             setTrackOrderPrefill(ref);

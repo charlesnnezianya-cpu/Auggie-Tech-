@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import PaystackPop from '@paystack/inline-js';
 import {
   X,
@@ -53,6 +53,7 @@ interface CheckoutModalProps {
   onSelectVariant: (idx: number) => void;
   quantity: number;
   pricing: PublicPricingConfig;
+  onPricingUpdated?: (nextPricing: PublicPricingConfig) => void;
   currency: SupportedCurrency;
   onTrackOrder: (orderRef: string) => void;
 }
@@ -87,6 +88,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onSelectVariant,
   quantity,
   pricing,
+  onPricingUpdated,
   currency,
   onTrackOrder,
 }) => {
@@ -112,6 +114,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [selectedShippingIdx, setSelectedShippingIdx] = useState(0);
   const [loadingShipping, setLoadingShipping] = useState(false);
 
+  const [livePricing, setLivePricing] = useState<PublicPricingConfig>(pricing);
+  const onPricingUpdatedRef = useRef(onPricingUpdated);
+  onPricingUpdatedRef.current = onPricingUpdated;
+
   const [paystackConfig, setPaystackConfig] = useState<PaystackPublicConfig>({
     loaded: false,
     configured: false,
@@ -120,6 +126,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     testMode: false,
     configError: null,
   });
+
+  useEffect(() => {
+    setLivePricing(pricing);
+  }, [pricing]);
 
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
   const [errorMsg, setErrorMsg] = useState('');
@@ -157,7 +167,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     []
   );
 
-  // Reset form alerts cleanly when opened and load Paystack public mode config
+  // Reset form alerts cleanly when opened and load fresh Paystack config & public pricing
   useEffect(() => {
     if (!isOpen) return;
     setStep('form');
@@ -169,21 +179,42 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     let cancelled = false;
     setPaystackConfig((prev) => ({ ...prev, loaded: false }));
-    safeFetchJson<any>('/api/payments/paystack/config').then(({ ok, data }) => {
+
+    Promise.all([
+      safeFetchJson<any>('/api/payments/paystack/config'),
+      safeFetchJson<any>('/api/pricing/public'),
+    ]).then(([paystackRes, pricingRes]) => {
       if (cancelled) return;
-      if (ok && data) {
+
+      if (pricingRes.ok && pricingRes.data?.pricing) {
+        setLivePricing(pricingRes.data.pricing);
+        onPricingUpdatedRef.current?.(pricingRes.data.pricing);
+      }
+
+      if (paystackRes.ok && paystackRes.data) {
         setPaystackConfig({
           loaded: true,
-          configured: Boolean(data.configured),
-          mode: data.mode || 'unconfigured',
-          currency: (data.currency || 'NGN') as SupportedCurrency,
-          testMode: Boolean(data.testMode ?? false),
-          configError: typeof data.configError === 'string' ? data.configError : null,
+          configured: Boolean(paystackRes.data.configured),
+          mode: paystackRes.data.mode || 'unconfigured',
+          currency: (paystackRes.data.currency || 'NGN') as SupportedCurrency,
+          testMode: Boolean(paystackRes.data.testMode ?? false),
+          configError:
+            typeof paystackRes.data.configError === 'string'
+              ? paystackRes.data.configError
+              : null,
         });
       } else {
-        setPaystackConfig((prev) => ({ ...prev, loaded: true }));
+        setPaystackConfig((prev) => ({
+          ...prev,
+          loaded: true,
+          configured: false,
+          configError:
+            paystackRes.error ||
+            'Unable to verify payment gateway status right now. Please try again.',
+        }));
       }
     });
+
     return () => {
       cancelled = true;
     };
@@ -228,9 +259,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   if (!isOpen) return null;
 
+  const activePricing = livePricing || pricing;
+
   // Storefront & Checkout Details Display (Fixed USD — never auto-converted to NGN)
-  const unitDisplayUsd = getDisplayPriceUsd(pricing);
-  const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
+  const unitDisplayUsd = getDisplayPriceUsd(activePricing);
+  const unitOriginalUsd = getOriginalDisplayPriceUsd(activePricing);
   const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
   const displayPriceConfigured = unitDisplayUsd > 0;
   const selectedShipping = shippingOptions[selectedShippingIdx] || shippingOptions[0] || null;
@@ -243,10 +276,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   // Paystack Payment Stage (Authoritative transaction currency calculation)
   const txCurrency: SupportedCurrency = paystackConfig.currency || 'NGN';
-  const txPriceConfigured = isPriceConfigured(pricing, txCurrency);
-  const txUnitPrice = computeSellingPriceInCurrency(pricing, txCurrency);
+  const txPriceConfigured = isPriceConfigured(activePricing, txCurrency);
+  const txUnitPrice = computeSellingPriceInCurrency(activePricing, txCurrency);
   const txShippingCost = selectedShipping
-    ? convertUsdToCurrency(selectedShipping.shippingCostUsd, pricing, txCurrency)
+    ? convertUsdToCurrency(selectedShipping.shippingCostUsd, activePricing, txCurrency)
     : 0;
   const txTotal =
     txCurrency === 'NGN'
@@ -262,6 +295,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       activeVariant.stock > 0 &&
       quantity > activeVariant.stock
   );
+  const needsNgnConfirmation =
+    paystackConfig.loaded &&
+    paystackConfig.configured &&
+    displayPriceConfigured &&
+    txCurrency === 'NGN' &&
+    !txPriceConfigured;
+  const isCheckoutBlocked =
+    isBusy ||
+    !paystackConfig.loaded ||
+    !paystackConfig.configured ||
+    !txPriceConfigured ||
+    !displayPriceConfigured ||
+    variantOutOfStock ||
+    exceedsVariantStock;
+  const isCheckingStatus = !paystackConfig.loaded;
 
   const productThumb =
     (isValidImageUrl(activeVariant?.image) ? activeVariant!.image : null) ||
@@ -378,8 +426,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
+    if (!displayPriceConfigured) {
+      setErrorMsg('Product pricing has not been configured yet. Please contact store support.');
+      return;
+    }
+
     if (!txPriceConfigured || txUnitPrice <= 0) {
-      setErrorMsg('Checkout is temporarily unavailable for this configuration. Please try again shortly or contact support.');
+      setErrorMsg(
+        txCurrency === 'NGN'
+          ? 'Checkout is waiting for the store administrator to confirm the final NGN payment amount in the Admin Console (/admin → Pricing).'
+          : `Selling price in ${txCurrency} has not been configured yet. Please contact store support.`
+      );
       return;
     }
 
@@ -393,6 +450,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       !formData.postalCode.trim()
     ) {
       setErrorMsg('Please fill in all required shipping fields.');
+      return;
+    }
+
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(formData.email.trim())) {
+      setErrorMsg('Please enter a valid email address.');
       return;
     }
 
@@ -893,43 +955,98 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   </div>
                 </dl>
 
+                {needsNgnConfirmation && (
+                  <div className="px-3.5 py-3 rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-100 text-xs flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                    <div className="space-y-0.5 leading-relaxed">
+                      <p className="font-semibold text-amber-200">
+                        Final NGN payment amount confirmation required
+                      </p>
+                      <p className="text-amber-100/90">
+                        Paystack is connected in {paystackConfig.testMode ? 'TEST' : 'LIVE'} mode,
+                        but checkout cannot start until the store administrator confirms the final
+                        NGN settlement amount in the Admin Console (
+                        <span className="font-mono text-amber-200">/admin</span> → Pricing).
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {paystackConfig.loaded &&
+                  paystackConfig.configured &&
+                  !displayPriceConfigured && (
+                    <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-100 text-xs flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                      <span>
+                        Product pricing is not configured yet. Please set the display price in the
+                        Admin Console before starting checkout.
+                      </span>
+                    </div>
+                  )}
+
+                {paystackConfig.loaded &&
+                  paystackConfig.configured &&
+                  displayPriceConfigured &&
+                  !txPriceConfigured &&
+                  txCurrency !== 'NGN' && (
+                    <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-400/30 text-amber-100 text-xs flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                      <span>
+                        Checkout pricing in {txCurrency} has not been confirmed yet. Please update
+                        pricing in the Admin Console before continuing.
+                      </span>
+                    </div>
+                  )}
+
                 <button
                   type="submit"
-                  disabled={
-                    isBusy ||
-                    !paystackConfig.loaded ||
-                    !paystackConfig.configured ||
-                    !txPriceConfigured ||
-                    !displayPriceConfigured ||
-                    variantOutOfStock ||
-                    exceedsVariantStock
-                  }
-                  className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+                  disabled={isCheckoutBlocked}
+                  className={`w-full min-h-[48px] px-6 py-3 font-semibold text-sm rounded-lg flex items-center justify-center gap-2 transition-all ${
+                    isBusy || isCheckingStatus
+                      ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white opacity-75 cursor-wait'
+                      : isCheckoutBlocked
+                        ? 'bg-slate-800/80 text-slate-400 border border-white/10 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-lg shadow-sky-500/25 active:scale-[0.99] cursor-pointer'
+                  }`}
                 >
                   {paymentPhase === 'initializing' ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Starting Paystack...</span>
                     </>
-                  ) : !paystackConfig.loaded ? (
+                  ) : isCheckingStatus ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Checking payment...</span>
                     </>
                   ) : !paystackConfig.configured ? (
                     <>
-                      <Lock className="w-4 h-4" />
+                      <AlertCircle className="w-4 h-4" />
                       <span>Payment unavailable</span>
                     </>
                   ) : variantOutOfStock ? (
                     <>
-                      <Lock className="w-4 h-4" />
+                      <AlertCircle className="w-4 h-4" />
                       <span>Out of stock</span>
                     </>
-                  ) : !displayPriceConfigured || !txPriceConfigured ? (
+                  ) : exceedsVariantStock ? (
+                    <>
+                      <AlertCircle className="w-4 h-4" />
+                      <span>Quantity unavailable</span>
+                    </>
+                  ) : !displayPriceConfigured ? (
+                    <>
+                      <AlertCircle className="w-4 h-4" />
+                      <span>Price not configured</span>
+                    </>
+                  ) : !txPriceConfigured ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>Proceed to checkout</span>
+                      <span>
+                        {needsNgnConfirmation
+                          ? 'NGN price confirmation required'
+                          : 'Checkout paused'}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -1075,7 +1192,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <dd className="text-emerald-300 font-semibold tabular-nums">
                   {confirmedCurrency === 'NGN'
                     ? `${formatNgn(confirmedTotalNgn)} NGN`
-                    : formatMoney(confirmedTotalNgn, pricing, confirmedCurrency)}
+                    : formatMoney(confirmedTotalNgn, activePricing, confirmedCurrency)}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
