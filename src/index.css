@@ -223,6 +223,18 @@ input, textarea, select {
   }
 }
 
+/* Short landscape phones: keep hero heading and purchase card unclipped */
+@media (max-height: 500px) and (orientation: landscape) {
+  .fd308-hero-stage {
+    padding-top: 3.5rem;
+    padding-bottom: 1rem;
+  }
+
+  .fd308-hero-img {
+    object-fit: contain !important;
+  }
+}
+
 .studio-blue-sweep {
   animation: studioBlueSweep 11s ease-in-out infinite;
 }
