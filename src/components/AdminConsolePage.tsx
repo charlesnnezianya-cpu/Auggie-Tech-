@@ -462,12 +462,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         ...(prev || {}),
         supabaseAdminConfigured: h.configured,
         supabaseStorageMode: h.storageMode,
+        supabaseDiagnosis: h.diagnosis,
+        supabaseUrlEnvVar: h.urlEnvVar,
+        supabaseKeyEnvVar: h.keyEnvVar,
+        supabaseKeyFormat: h.keyFormat,
         supabaseProjectRef: h.projectRef,
         supabaseProjectHost: h.projectHost,
         supabaseSchemaReady: h.schemaReady,
         supabaseSchemaCacheStale: h.schemaCacheStale,
         supabaseAuthError: h.authError,
         supabaseMissingTables: h.missingTables || [],
+        supabasePermissionDeniedTables: h.permissionDeniedTables || [],
         supabasePendingColumns: h.pendingColumns || [],
         supabaseVerifiedTablesCount: h.verifiedTablesCount ?? 0,
         supabaseTotalRequiredTables: h.totalRequiredTables ?? 8,
@@ -1297,7 +1302,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className={
-                        integrations.supabaseAuthError
+                        integrations.supabaseAuthError ||
+                        integrations.supabaseDiagnosis === 'project_mismatch' ||
+                        integrations.supabaseDiagnosis === 'permission_denied' ||
+                        integrations.supabaseDiagnosis === 'network_error'
                           ? 'text-rose-400 font-semibold'
                           : integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
                             ? 'text-emerald-400 font-semibold'
@@ -1307,16 +1315,27 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                     >
                       {!integrations.supabaseAdminConfigured
                         ? 'Local Fallback Active'
-                        : integrations.supabaseAuthError
-                          ? 'Invalid API Key'
-                          : integrations.supabaseSchemaReady
-                            ? `Connected (${integrations.supabaseVerifiedTablesCount ?? 8}/${integrations.supabaseTotalRequiredTables ?? 8})`
-                            : integrations.supabaseSchemaCacheStale
-                              ? 'Reload Schema Cache'
-                              : `Schema Pending (${integrations.supabaseVerifiedTablesCount ?? 0}/${integrations.supabaseTotalRequiredTables ?? 8})`}
+                        : integrations.supabaseDiagnosis === 'project_mismatch'
+                          ? 'Project Mismatch'
+                          : integrations.supabaseAuthError ||
+                              integrations.supabaseDiagnosis === 'auth_error'
+                            ? 'Invalid API Key'
+                            : integrations.supabaseDiagnosis === 'permission_denied'
+                              ? 'Permission Denied'
+                              : integrations.supabaseDiagnosis === 'network_error'
+                                ? 'Unreachable'
+                                : integrations.supabaseSchemaReady
+                                  ? `Connected (${integrations.supabaseVerifiedTablesCount ?? 8}/${integrations.supabaseTotalRequiredTables ?? 8})`
+                                  : integrations.supabaseSchemaCacheStale ||
+                                      integrations.supabaseDiagnosis === 'schema_cache_stale'
+                                    ? 'Reload Schema Cache'
+                                    : `Tables Missing (${integrations.supabaseVerifiedTablesCount ?? 0}/${integrations.supabaseTotalRequiredTables ?? 8})`}
                     </span>
                     {integrations.supabaseProjectRef && (
-                      <span className="text-[10px] font-mono text-slate-500 truncate max-w-[110px]">
+                      <span
+                        className="text-[10px] font-mono text-slate-500 truncate max-w-[110px]"
+                        title={integrations.supabaseProjectHost || integrations.supabaseProjectRef}
+                      >
                         {integrations.supabaseProjectRef}
                       </span>
                     )}
@@ -1364,56 +1383,148 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
             {integrations && (!integrations.supabaseAdminConfigured || !integrations.supabaseSchemaReady) && (
               <div
-                className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                  integrations.supabaseAuthError
+                className={`p-3.5 rounded-xl border text-xs flex flex-col gap-3 ${
+                  integrations.supabaseAuthError ||
+                  integrations.supabaseDiagnosis === 'project_mismatch' ||
+                  integrations.supabaseDiagnosis === 'permission_denied' ||
+                  integrations.supabaseDiagnosis === 'network_error'
                     ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
                     : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                 }`}
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <AlertCircle
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      integrations.supabaseAuthError ? 'text-rose-400' : 'text-amber-400'
-                    }`}
-                  />
-                  <div className="space-y-1 min-w-0">
-                    <p className="font-semibold">
-                      {!integrations.supabaseAdminConfigured
-                        ? 'Supabase Not Configured on This Server'
-                        : integrations.supabaseAuthError
-                          ? 'Supabase API Key Authentication Error'
-                          : integrations.supabaseSchemaCacheStale
-                            ? 'Supabase Schema Cache Needs Refresh'
-                            : 'Supabase Schema Verification Issues'}
-                    </p>
-                    <p className={integrations.supabaseAuthError ? 'text-rose-200/85 leading-relaxed' : 'text-amber-200/85 leading-relaxed'}>
-                      {integrations.supabaseError}
-                    </p>
-                    {Array.isArray(integrations.supabaseMissingTables) &&
-                      integrations.supabaseMissingTables.length > 0 && (
-                        <p className="font-mono text-[11px] text-amber-100/90 break-words">
-                          Missing tables: {integrations.supabaseMissingTables.join(', ')}
-                        </p>
-                      )}
-                    {Array.isArray(integrations.supabasePendingColumns) &&
-                      integrations.supabasePendingColumns.length > 0 && (
-                        <p className="font-mono text-[11px] text-amber-100/90 break-words">
-                          Missing columns: {integrations.supabasePendingColumns.join(', ')}
-                        </p>
-                      )}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertCircle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        integrations.supabaseAuthError ||
+                        integrations.supabaseDiagnosis === 'project_mismatch' ||
+                        integrations.supabaseDiagnosis === 'permission_denied' ||
+                        integrations.supabaseDiagnosis === 'network_error'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                    <div className="space-y-1.5 min-w-0">
+                      <p className="font-semibold">
+                        {!integrations.supabaseAdminConfigured
+                          ? 'Supabase Not Configured on This Server'
+                          : integrations.supabaseDiagnosis === 'project_mismatch'
+                            ? 'Supabase Project Ref Mismatch'
+                            : integrations.supabaseAuthError ||
+                                integrations.supabaseDiagnosis === 'auth_error'
+                              ? 'Supabase API Key Authentication Error'
+                              : integrations.supabaseDiagnosis === 'permission_denied'
+                                ? 'Supabase Permission Denied (42501) for service_role'
+                                : integrations.supabaseDiagnosis === 'network_error'
+                                  ? 'Supabase Host Unreachable'
+                                  : integrations.supabaseSchemaCacheStale ||
+                                      integrations.supabaseDiagnosis === 'schema_cache_stale'
+                                    ? 'Supabase Schema Cache Needs Refresh (PGRST205)'
+                                    : 'Supabase Schema Verification Issues'}
+                      </p>
+                      <p
+                        className={`leading-relaxed ${
+                          integrations.supabaseAuthError ||
+                          integrations.supabaseDiagnosis === 'project_mismatch' ||
+                          integrations.supabaseDiagnosis === 'permission_denied' ||
+                          integrations.supabaseDiagnosis === 'network_error'
+                            ? 'text-rose-200/85'
+                            : 'text-amber-200/85'
+                        }`}
+                      >
+                        {integrations.supabaseError}
+                      </p>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono opacity-85">
+                        {(integrations.supabaseProjectRef || integrations.supabaseProjectHost) && (
+                          <span>
+                            Project: {integrations.supabaseProjectRef || integrations.supabaseProjectHost}
+                          </span>
+                        )}
+                        {integrations.supabaseProjectHost && (
+                          <span>Host: {integrations.supabaseProjectHost}</span>
+                        )}
+                        {integrations.supabaseUrlEnvVar && (
+                          <span>URL env: {integrations.supabaseUrlEnvVar}</span>
+                        )}
+                        {integrations.supabaseKeyEnvVar && (
+                          <span>
+                            Key env: {integrations.supabaseKeyEnvVar}
+                            {integrations.supabaseKeyFormat ? ` (${integrations.supabaseKeyFormat})` : ''}
+                          </span>
+                        )}
+                      </div>
+                      {Array.isArray(integrations.supabasePermissionDeniedTables) &&
+                        integrations.supabasePermissionDeniedTables.length > 0 && (
+                          <p className="font-mono text-[11px] text-rose-100/90 break-words">
+                            Permission denied (42501): {integrations.supabasePermissionDeniedTables.join(', ')}
+                          </p>
+                        )}
+                      {Array.isArray(integrations.supabaseMissingTables) &&
+                        integrations.supabaseMissingTables.length > 0 && (
+                          <p className="font-mono text-[11px] text-amber-100/90 break-words">
+                            Missing tables: {integrations.supabaseMissingTables.join(', ')}
+                          </p>
+                        )}
+                      {Array.isArray(integrations.supabasePendingColumns) &&
+                        integrations.supabasePendingColumns.length > 0 && (
+                          <p className="font-mono text-[11px] text-amber-100/90 break-words">
+                            Missing columns: {integrations.supabasePendingColumns.join(', ')}
+                          </p>
+                        )}
+                    </div>
                   </div>
+                  {integrations.supabaseAdminConfigured && (
+                    <button
+                      type="button"
+                      disabled={verifyingDb}
+                      onClick={handleVerifySupabase}
+                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${verifyingDb ? 'animate-spin' : ''}`} />
+                      <span>{verifyingDb ? 'Verifying...' : 'Re-Verify DB'}</span>
+                    </button>
+                  )}
                 </div>
-                {integrations.supabaseAdminConfigured && (
-                  <button
-                    type="button"
-                    disabled={verifyingDb}
-                    onClick={handleVerifySupabase}
-                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${verifyingDb ? 'animate-spin' : ''}`} />
-                    <span>{verifyingDb ? 'Verifying...' : 'Re-Verify DB'}</span>
-                  </button>
-                )}
+
+                {Array.isArray(integrations.supabaseTableStatuses) &&
+                  integrations.supabaseTableStatuses.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-white/10">
+                      {integrations.supabaseTableStatuses.map((t: any) => {
+                        const ok = t.exists && (!t.missingColumns || t.missingColumns.length === 0);
+                        return (
+                          <div
+                            key={t.table}
+                            className={`rounded-lg px-2.5 py-2 border text-[11px] font-mono ${
+                              ok
+                                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                                : 'bg-slate-950/60 border-white/10 text-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold">{t.table}</span>
+                              <span
+                                className={`shrink-0 ${
+                                  ok ? 'text-emerald-400' : 'text-rose-300'
+                                }`}
+                              >
+                                {ok ? 'OK' : t.errorCode || t.errorKind || 'ERR'}
+                              </span>
+                            </div>
+                            {!ok && (
+                              <p
+                                className="mt-1 text-[10px] font-sans text-slate-300/85 line-clamp-2"
+                                title={t.error || undefined}
+                              >
+                                {t.missingColumns?.length
+                                  ? `Missing cols: ${t.missingColumns.join(', ')}`
+                                  : t.error || 'Table check failed'}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
               </div>
             )}
 

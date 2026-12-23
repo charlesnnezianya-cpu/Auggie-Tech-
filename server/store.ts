@@ -263,25 +263,58 @@ function cleanEnvValue(name: string): string {
     .trim();
 }
 
-function getSupabaseUrlFromEnv(): string {
-  const raw =
-    cleanEnvValue('VITE_SUPABASE_URL') ||
-    cleanEnvValue('SUPABASE_URL') ||
-    cleanEnvValue('NEXT_PUBLIC_SUPABASE_URL');
-  if (!raw) return '';
+function getSupabaseUrlInfo(): { url: string; envVar: string | null } {
+  const candidates: Array<{ name: string; value: string }> = [
+    { name: 'VITE_SUPABASE_URL', value: cleanEnvValue('VITE_SUPABASE_URL') },
+    { name: 'SUPABASE_URL', value: cleanEnvValue('SUPABASE_URL') },
+    { name: 'NEXT_PUBLIC_SUPABASE_URL', value: cleanEnvValue('NEXT_PUBLIC_SUPABASE_URL') },
+  ];
+  const hit = candidates.find((c) => c.value);
+  if (!hit) return { url: '', envVar: null };
+  let raw = hit.value;
+  if (!/^https?:\/\//i.test(raw) && raw.includes('.')) {
+    raw = `https://${raw}`;
+  }
   try {
-    return new URL(raw).origin;
+    return { url: new URL(raw).origin, envVar: hit.name };
   } catch {
-    return raw.replace(/\/+$/, '');
+    return { url: raw.replace(/\/+$/, ''), envVar: hit.name };
   }
 }
 
+function getSupabaseUrlFromEnv(): string {
+  return getSupabaseUrlInfo().url;
+}
+
+function getSupabaseServiceKeyInfo(): {
+  key: string;
+  envVar: string | null;
+  format: 'sb_secret' | 'jwt_service_role' | 'publishable_or_anon' | 'unknown' | 'missing';
+} {
+  const candidates: Array<{ name: string; value: string }> = [
+    { name: 'SUPABASE_SERVICE_ROLE_KEY', value: cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') },
+    { name: 'SUPABASE_SERVICE_KEY', value: cleanEnvValue('SUPABASE_SERVICE_KEY') },
+    { name: 'SUPABASE_SECRET_KEY', value: cleanEnvValue('SUPABASE_SECRET_KEY') },
+  ];
+  const hit = candidates.find((c) => c.value);
+  if (!hit) return { key: '', envVar: null, format: 'missing' };
+  const key = hit.value.replace(/^Bearer\s+/i, '').trim();
+  let format: 'sb_secret' | 'jwt_service_role' | 'publishable_or_anon' | 'unknown' = 'unknown';
+  if (key.startsWith('sb_secret_')) {
+    format = 'sb_secret';
+  } else if (isPublishableOrAnonSupabaseKey(key)) {
+    format = 'publishable_or_anon';
+  } else {
+    const payload = decodeJwtPayload(key);
+    if (payload?.role === 'service_role') {
+      format = 'jwt_service_role';
+    }
+  }
+  return { key, envVar: hit.name, format };
+}
+
 function getSupabaseServiceKeyFromEnv(): string {
-  const raw =
-    cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') ||
-    cleanEnvValue('SUPABASE_SERVICE_KEY') ||
-    cleanEnvValue('SUPABASE_SECRET_KEY');
-  return raw.replace(/^Bearer\s+/i, '').trim();
+  return getSupabaseServiceKeyInfo().key;
 }
 
 function getSupabaseProjectMetadata(url: string): {
@@ -376,6 +409,7 @@ export function getSupabaseAdmin(): SupabaseClient | null {
       : undefined;
 
     supabaseAdminClient = createClient(url, serviceKey, {
+      db: { schema: 'public' },
       auth: { autoRefreshToken: false, persistSession: false },
       ...(customFetch ? { global: { fetch: customFetch } } : {}),
     });
@@ -412,24 +446,47 @@ export async function verifySupabaseConnectionOrThrow(): Promise<void> {
   }
 }
 
+export type SupabaseDiagnosis =
+  | 'ready'
+  | 'unconfigured'
+  | 'auth_error'
+  | 'project_mismatch'
+  | 'permission_denied'
+  | 'schema_cache_stale'
+  | 'network_error'
+  | 'missing_objects';
+
 export interface SupabaseTableHealth {
   table: string;
   exists: boolean;
   missingColumns: string[];
   errorCode: string | null;
   error: string | null;
+  errorKind:
+    | 'ok'
+    | 'auth_error'
+    | 'permission_denied'
+    | 'schema_cache_stale'
+    | 'network_error'
+    | 'missing_table'
+    | 'column_error';
   schemaCacheStale: boolean;
 }
 
 export interface SupabaseHealthReport {
   configured: boolean;
   storageMode: 'supabase' | 'local_fallback';
+  diagnosis: SupabaseDiagnosis;
+  urlEnvVar: string | null;
+  keyEnvVar: string | null;
+  keyFormat: 'sb_secret' | 'jwt_service_role' | 'publishable_or_anon' | 'unknown' | 'missing';
   projectRef: string | null;
   projectHost: string | null;
   schemaReady: boolean;
   schemaCacheStale: boolean;
   authError: boolean;
   missingTables: string[];
+  permissionDeniedTables: string[];
   pendingColumns: string[];
   verifiedTablesCount: number;
   totalRequiredTables: number;
@@ -596,9 +653,34 @@ function isSchemaCacheMissError(code?: string | null, msg?: string | null): bool
   );
 }
 
+function isPermissionDeniedError(code?: string | null, msg?: string | null): boolean {
+  const c = String(code || '').toUpperCase();
+  const m = String(msg || '');
+  return c === '42501' || /permission denied|insufficient privilege/i.test(m);
+}
+
+function isNetworkFailureError(msg?: string | null): boolean {
+  const m = String(msg || '');
+  return /fetch failed|enotfound|econnrefused|etimedout|eai_again|networkerror|invalid url|abort/i.test(
+    m
+  );
+}
+
+function classifySupabaseTableError(
+  code?: string | null,
+  msg?: string | null
+): SupabaseTableHealth['errorKind'] {
+  if (isSupabaseAuthErrorMessage(msg)) return 'auth_error';
+  if (isPermissionDeniedError(code, msg)) return 'permission_denied';
+  if (isNetworkFailureError(msg)) return 'network_error';
+  if (isSchemaCacheMissError(code, msg)) return 'schema_cache_stale';
+  return 'missing_table';
+}
+
 export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
   const checkedAt = new Date().toISOString();
-  const url = getSupabaseUrlFromEnv();
+  const { url, envVar: urlEnvVar } = getSupabaseUrlInfo();
+  const { key: serviceKey, envVar: keyEnvVar, format: keyFormat } = getSupabaseServiceKeyInfo();
   const { projectHost, projectRef } = getSupabaseProjectMetadata(url);
   const totalRequiredTables = REQUIRED_SUPABASE_SCHEMA.length;
   const sb = getSupabaseAdmin();
@@ -607,12 +689,17 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     return {
       configured: false,
       storageMode: 'local_fallback',
+      diagnosis: 'unconfigured',
+      urlEnvVar,
+      keyEnvVar,
+      keyFormat,
       projectRef,
       projectHost,
       schemaReady: false,
       schemaCacheStale: false,
       authError: false,
       missingTables: [],
+      permissionDeniedTables: [],
       pendingColumns: [],
       verifiedTablesCount: 0,
       totalRequiredTables,
@@ -623,17 +710,21 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     };
   }
 
-  const serviceKey = getSupabaseServiceKeyFromEnv();
   if (isPublishableOrAnonSupabaseKey(serviceKey)) {
     return {
       configured: true,
       storageMode: 'supabase',
+      diagnosis: 'auth_error',
+      urlEnvVar,
+      keyEnvVar,
+      keyFormat,
       projectRef,
       projectHost,
       schemaReady: false,
       schemaCacheStale: false,
       authError: true,
       missingTables: [],
+      permissionDeniedTables: [],
       pendingColumns: [],
       verifiedTablesCount: 0,
       totalRequiredTables,
@@ -649,12 +740,17 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     return {
       configured: true,
       storageMode: 'supabase',
+      diagnosis: 'project_mismatch',
+      urlEnvVar,
+      keyEnvVar,
+      keyFormat,
       projectRef,
       projectHost,
       schemaReady: false,
       schemaCacheStale: false,
       authError: true,
       missingTables: [],
+      permissionDeniedTables: [],
       pendingColumns: [],
       verifiedTablesCount: 0,
       totalRequiredTables,
@@ -676,17 +772,27 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
             missingColumns: [],
             errorCode: null,
             error: null,
+            errorKind: 'ok',
             schemaCacheStale: false,
           };
         }
 
-        if (isSupabaseAuthErrorMessage(probeErr.message)) {
+        const probeKind = classifySupabaseTableError(probeErr.code, probeErr.message);
+        if (
+          probeKind === 'auth_error' ||
+          probeKind === 'permission_denied' ||
+          probeKind === 'network_error'
+        ) {
           return {
             table,
             exists: false,
             missingColumns: [],
-            errorCode: probeErr.code || 'AUTH_ERROR',
-            error: formatSupabaseErrorMessage(probeErr.message),
+            errorCode: probeErr.code || probeKind.toUpperCase(),
+            error:
+              probeKind === 'auth_error'
+                ? formatSupabaseErrorMessage(probeErr.message)
+                : probeErr.message,
+            errorKind: probeKind,
             schemaCacheStale: false,
           };
         }
@@ -694,13 +800,15 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
         // Check whether the table itself exists (select only *)
         const { error: existsErr } = await sb.from(table).select('*').limit(1);
         if (existsErr) {
+          const existsKind = classifySupabaseTableError(existsErr.code, existsErr.message);
           return {
             table,
             exists: false,
             missingColumns: [],
             errorCode: existsErr.code || null,
             error: existsErr.message,
-            schemaCacheStale: isSchemaCacheMissError(existsErr.code, existsErr.message),
+            errorKind: existsKind,
+            schemaCacheStale: existsKind === 'schema_cache_stale',
           };
         }
 
@@ -730,32 +838,41 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
           missingColumns: failedCols.map((c) => c.col),
           errorCode: failedCols[0]?.error?.code || probeErr.code || null,
           error: failedCols.length > 0 ? probeErr.message : null,
+          errorKind: cacheStale ? 'schema_cache_stale' : 'column_error',
           schemaCacheStale: cacheStale || isSchemaCacheMissError(probeErr.code, probeErr.message),
         };
       } catch (err: any) {
+        const msg = err?.message || `Failed querying ${table}`;
+        const kind = classifySupabaseTableError(null, msg);
         return {
           table,
           exists: false,
           missingColumns: [],
-          errorCode: null,
-          error: err?.message || `Failed querying ${table}`,
+          errorCode: kind === 'network_error' ? 'NETWORK_ERROR' : null,
+          error: msg,
+          errorKind: kind,
           schemaCacheStale: false,
         };
       }
     })
   );
 
-  const authFailure = tableStatuses.find((s) => s.errorCode === 'AUTH_ERROR');
+  const authFailure = tableStatuses.find((s) => s.errorKind === 'auth_error');
   if (authFailure) {
     return {
       configured: true,
       storageMode: 'supabase',
+      diagnosis: 'auth_error',
+      urlEnvVar,
+      keyEnvVar,
+      keyFormat,
       projectRef,
       projectHost,
       schemaReady: false,
       schemaCacheStale: false,
       authError: true,
       missingTables: [],
+      permissionDeniedTables: [],
       pendingColumns: [],
       verifiedTablesCount: 0,
       totalRequiredTables,
@@ -765,7 +882,37 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     };
   }
 
-  const missingTables = tableStatuses.filter((s) => !s.exists).map((s) => s.table);
+  const networkFailure = tableStatuses.find((s) => s.errorKind === 'network_error');
+  if (networkFailure && tableStatuses.every((s) => s.errorKind === 'network_error')) {
+    return {
+      configured: true,
+      storageMode: 'supabase',
+      diagnosis: 'network_error',
+      urlEnvVar,
+      keyEnvVar,
+      keyFormat,
+      projectRef,
+      projectHost,
+      schemaReady: false,
+      schemaCacheStale: false,
+      authError: false,
+      missingTables: [],
+      permissionDeniedTables: [],
+      pendingColumns: [],
+      verifiedTablesCount: 0,
+      totalRequiredTables,
+      tableStatuses,
+      checkedAt,
+      error: `Unable to reach Supabase host ${projectHost || '(unknown)'} (${urlEnvVar || 'URL'}). Error: ${networkFailure.error}`,
+    };
+  }
+
+  const permissionDeniedTables = tableStatuses
+    .filter((s) => s.errorKind === 'permission_denied')
+    .map((s) => s.table);
+  const missingTables = tableStatuses
+    .filter((s) => !s.exists && s.errorKind !== 'permission_denied' && s.errorKind !== 'network_error')
+    .map((s) => s.table);
   const pendingColumns = tableStatuses.flatMap((s) =>
     s.missingColumns.map((col) => `${s.table}.${col}`)
   );
@@ -773,32 +920,64 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
     (s) => s.exists && s.missingColumns.length === 0
   ).length;
   const schemaCacheStale = tableStatuses.some((s) => s.schemaCacheStale);
-  const schemaReady = missingTables.length === 0 && pendingColumns.length === 0;
+  const schemaReady =
+    verifiedTablesCount === totalRequiredTables &&
+    missingTables.length === 0 &&
+    permissionDeniedTables.length === 0 &&
+    pendingColumns.length === 0;
+
+  let diagnosis: SupabaseDiagnosis = 'ready';
+  if (!schemaReady) {
+    if (permissionDeniedTables.length > 0 && missingTables.length === 0) {
+      diagnosis = 'permission_denied';
+    } else if (schemaCacheStale) {
+      diagnosis = 'schema_cache_stale';
+    } else {
+      diagnosis = 'missing_objects';
+    }
+  }
 
   const issues: string[] = [];
-  if (missingTables.length > 0) {
-    issues.push(`Tables not found in connected database: ${missingTables.join(', ')}.`);
+  if (permissionDeniedTables.length > 0) {
+    issues.push(
+      `Permission denied (42501) for service_role on: ${permissionDeniedTables.join(', ')}. Run the GRANT USAGE/ALL statements at the bottom of supabase-schema.sql in Supabase SQL Editor.`
+    );
+  }
+  if (schemaCacheStale) {
+    const cacheTables = tableStatuses
+      .filter((s) => s.schemaCacheStale && !s.exists)
+      .map((s) => s.table);
+    issues.push(
+      `PostgREST schema cache cannot see ${cacheTables.length > 0 ? cacheTables.join(', ') : 'some updated columns'} on project "${projectRef || projectHost || 'unknown'}". Verify you executed the SQL in project "${projectRef || projectHost}" and run: NOTIFY pgrst, 'reload schema';`
+    );
+  } else if (missingTables.length > 0) {
+    issues.push(
+      `Tables not found in public schema of project "${projectRef || projectHost || 'unknown'}": ${missingTables.join(', ')}.`
+    );
   }
   if (pendingColumns.length > 0) {
     issues.push(`Columns not found: ${pendingColumns.join(', ')}.`);
   }
-  if (schemaCacheStale) {
-    issues.push(
-      "If you already ran supabase-schema.sql, execute \"NOTIFY pgrst, 'reload schema';\" in your Supabase SQL Editor to refresh PostgREST's API cache, then click Verify DB."
-    );
-  } else if (!schemaReady) {
-    issues.push('Run the latest idempotent supabase-schema.sql in your Supabase SQL Editor.');
+  const sampleErr = tableStatuses.find((s) => s.error)?.error;
+  const sampleCode = tableStatuses.find((s) => s.errorCode)?.errorCode;
+  if (!schemaReady && sampleErr) {
+    issues.push(`Supabase error${sampleCode ? ` [${sampleCode}]` : ''}: ${sampleErr}`);
   }
 
   return {
     configured: true,
     storageMode: 'supabase',
+    diagnosis,
+    urlEnvVar,
+    keyEnvVar,
+    keyFormat,
     projectRef,
     projectHost,
     schemaReady,
     schemaCacheStale,
     authError: false,
     missingTables,
+    permissionDeniedTables,
     pendingColumns,
     verifiedTablesCount,
     totalRequiredTables,

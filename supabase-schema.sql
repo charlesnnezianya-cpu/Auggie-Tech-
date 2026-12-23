@@ -440,3 +440,19 @@ VALUES (
   }'::jsonb
 )
 ON CONFLICT (key) DO NOTHING;
+
+-- 9. Explicit service_role Schema & Table Grants (Fixes 42501 permission denied on hardened projects)
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL ON TABLE
+  public.orders,
+  public.order_notifications,
+  public.admin_notifications,
+  public.store_settings,
+  public.payment_transactions,
+  public.email_tasks,
+  public.automation_logs,
+  public.dev_mailbox
+TO service_role;
+
+-- 10. Force PostgREST API Layer to Reload Schema Cache Immediately
+NOTIFY pgrst, 'reload schema';

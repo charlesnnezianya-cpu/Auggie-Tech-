@@ -859,6 +859,11 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     const sbHealth = await checkSupabaseHealth();
     assert.equal(sbHealth.configured, false);
     assert.equal(sbHealth.storageMode, 'local_fallback');
+    assert.equal(sbHealth.diagnosis, 'unconfigured');
+    assert.equal(sbHealth.urlEnvVar, null);
+    assert.equal(sbHealth.keyEnvVar, null);
+    assert.equal(sbHealth.keyFormat, 'missing');
+    assert.deepEqual(sbHealth.permissionDeniedTables, []);
     assert.equal(sbHealth.authError, false);
     assert.equal(sbHealth.totalRequiredTables, 8);
     assert.equal(sbHealth.verifiedTablesCount, 0);
@@ -876,6 +881,9 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     const authSbBody: any = await authSbHealth.json();
     assert.equal(authSbBody.configured, false);
     assert.equal(authSbBody.storageMode, 'local_fallback');
+    assert.equal(authSbBody.diagnosis, 'unconfigured');
+    assert.equal(authSbBody.keyFormat, 'missing');
+    assert.deepEqual(authSbBody.permissionDeniedTables, []);
     assert.equal(authSbBody.totalRequiredTables, 8);
 
     // Public pricing & paystack config disable caching so updates propagate immediately
@@ -885,7 +893,7 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     assert.match(pubPayCheck.headers.get('cache-control') || '', /no-store/i);
 
     // Invalid anon/publishable key is detected safely without crashing startup or leaking key
-    process.env.SUPABASE_URL = 'https://example-proj.supabase.co';
+    process.env.SUPABASE_URL = 'example-proj.supabase.co';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_publishable_wrong_anon_key_value';
     await assert.rejects(
       async () => {
@@ -897,8 +905,14 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     );
     const sbHealthBadKey = await checkSupabaseHealth();
     assert.equal(sbHealthBadKey.configured, true);
+    assert.equal(sbHealthBadKey.diagnosis, 'auth_error');
+    assert.equal(sbHealthBadKey.urlEnvVar, 'SUPABASE_URL');
+    assert.equal(sbHealthBadKey.keyEnvVar, 'SUPABASE_SERVICE_ROLE_KEY');
+    assert.equal(sbHealthBadKey.keyFormat, 'publishable_or_anon');
+    assert.deepEqual(sbHealthBadKey.permissionDeniedTables, []);
     assert.equal(sbHealthBadKey.authError, true);
     assert.equal(sbHealthBadKey.projectRef, 'example-proj');
+    assert.equal(sbHealthBadKey.projectHost, 'example-proj.supabase.co');
     assert.ok(!JSON.stringify(sbHealthBadKey).includes('sb_publishable_wrong_anon_key_value'));
   } finally {
     for (const k of snapshotKeys) {
