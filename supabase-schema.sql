@@ -215,22 +215,23 @@ TO service_role
 USING (true)
 WITH CHECK (true);
 
--- 7. Seed Default Store Selling Price ($37.00 USD display / $50.00 original / ₦50,000 NGN Paystack, editable anytime in Admin Dashboard)
+-- 7. Seed Default Store Selling Price ($89.00 USD display / $133.86 original; Paystack NGN requires explicit confirmation in Admin Dashboard)
 INSERT INTO public.store_settings (key, value)
 VALUES (
   'pricing_config',
   '{
-    "pricingVersion": 2,
-    "displayPriceUsd": 37.0,
-    "originalDisplayPriceUsd": 50.0,
-    "ngnPaymentAmount": 50000,
-    "baseSellingPriceUsd": 37.0,
+    "pricingVersion": 3,
+    "displayPriceUsd": 89.0,
+    "originalDisplayPriceUsd": 133.86,
+    "ngnPaymentAmount": 0,
+    "ngnChargeConfirmed": false,
+    "baseSellingPriceUsd": 89.0,
     "defaultCurrency": "USD",
     "nigeriaShippingFeeUsd": 0,
     "internationalShippingFeeUsd": 0,
     "shippingPricingMode": "flat",
     "shippingMarkupUsd": 0,
-    "autoSyncNgnFromFx": true,
+    "autoSyncNgnFromFx": false,
     "fxSource": "fallback",
     "fxLastSyncedAt": null,
     "paystackLocalFeePercent": 1.5,
@@ -245,8 +246,8 @@ VALUES (
     "paymentFeePercent": 1.5,
     "paymentFeeFixedUsd": 0.07,
     "currencies": [
-      { "code": "NGN", "symbol": "₦", "name": "Nigerian Naira", "exchangeRateFromUsd": 1352.77, "customSellingPrice": 50000 },
-      { "code": "USD", "symbol": "$", "name": "US Dollar", "exchangeRateFromUsd": 1, "customSellingPrice": 37.0 },
+      { "code": "NGN", "symbol": "₦", "name": "Nigerian Naira", "exchangeRateFromUsd": 1352.77, "customSellingPrice": null },
+      { "code": "USD", "symbol": "$", "name": "US Dollar", "exchangeRateFromUsd": 1, "customSellingPrice": 89.0 },
       { "code": "GBP", "symbol": "£", "name": "British Pound", "exchangeRateFromUsd": 0.77, "customSellingPrice": null },
       { "code": "EUR", "symbol": "€", "name": "Euro", "exchangeRateFromUsd": 0.92, "customSellingPrice": null },
       { "code": "CAD", "symbol": "CA$", "name": "Canadian Dollar", "exchangeRateFromUsd": 1.42, "customSellingPrice": null }

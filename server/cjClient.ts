@@ -10,7 +10,7 @@ import path from 'path';
  * order creation/detail/tracking queries, and HMAC webhook signature verification.
  */
 
-export const DEFAULT_CJ_PRODUCT_SKU = 'CJCD167028701AZ';
+export const DEFAULT_CJ_PRODUCT_SKU = 'CJYD379785801AZ';
 
 function cleanCjEnv(name: string): string {
   return (process.env[name] || '')
@@ -731,7 +731,7 @@ class CJTokenManager {
     const normalized: CJProductAdmin = {
       pid,
       sku: String(rawProduct?.productSku || fallbackListSummary?.sku || key),
-      name: String(rawProduct?.productNameEn || fallbackListSummary?.nameEn || 'FD-308 3-in-1 Magnetic Foldable Wireless Charger'),
+      name: String(rawProduct?.productNameEn || fallbackListSummary?.nameEn || "Children's Laser Battle Gun & Projection Toy Set"),
       description: cleanDescription,
       images,
       supplierBasePriceUsd: parsePriceNumber(
@@ -1334,7 +1334,7 @@ class CJTokenManager {
         email: 'verification@auggietech.example',
         productName: product.name,
         quantity: 1,
-        unitPrice: primaryVariant.supplierPriceUsd || product.supplierBasePriceUsd || 15.77,
+        unitPrice: primaryVariant.supplierPriceUsd || product.supplierBasePriceUsd || 22.92,
         vid: primaryVariant.vid,
         sku: primaryVariant.sku || sku,
         payType: cjPayType,

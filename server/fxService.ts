@@ -22,10 +22,10 @@ let inFlightFx: Promise<LiveFxSnapshot> | null = null;
 
 /**
  * Sensibly rounds a converted NGN price for clean customer checkout display
- * (e.g. $37 * 1352.77 = ₦50,052.49 -> ₦50,000; $37 * 1356.50 = ₦50,190.50 -> ₦50,000).
+ * (to nearest ₦500 above ₦10,000, or nearest ₦100 above ₦1,000).
  */
 export function roundNgnCustomerPrice(rawNgn: number): number {
-  if (!Number.isFinite(rawNgn) || rawNgn <= 0) return 50000;
+  if (!Number.isFinite(rawNgn) || rawNgn <= 0) return 0;
   if (rawNgn >= 10000) {
     return Math.round(rawNgn / 500) * 500;
   }

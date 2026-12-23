@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Minus, Zap } from 'lucide-react';
+import { Plus, Minus, ArrowRight } from 'lucide-react';
 import {
   Product,
   CJProductPublic,
@@ -33,34 +33,34 @@ interface CinematicFrame {
 
 const CINEMATIC_FRAMES: CinematicFrame[] = [
   {
-    subtitle: 'Simultaneous charging for smartphone, smartwatch, and wireless earbuds',
-    image: '/src/assets/images/fd308_unfolded_trio_1796218535155.jpg',
+    subtitle: 'Two-player Red & Blue infrared laser battle blasters with projection arcade base',
+    image: '/src/assets/images/cjyd_hero_1_overview.jpg',
     motionClass: 'fd308-motion-0',
-    objectPos: 'object-[50%_54%]',
+    objectPos: 'object-[50%_50%]',
   },
   {
-    subtitle: 'Three connected magnetic charging pads with flexible bridge hinges',
-    image: '/src/assets/images/fd308_front_hardware_1796218535443.jpg',
+    subtitle: 'Interactive projection arcade featuring 4 interchangeable target slides & LED scoring',
+    image: '/src/assets/images/cjyd_hero_2_arcade.jpg',
     motionClass: 'fd308-motion-1',
-    objectPos: 'object-[54%_52%]',
+    objectPos: 'object-[50%_50%]',
   },
   {
-    subtitle: '180° foldable travel profile engineered for compact portability',
-    image: '/src/assets/images/fd308_folded_travel_1796218536287.jpg',
+    subtitle: 'Simulated infrared laser blasters with 6-shot capacity and digital sound effects',
+    image: '/src/assets/images/cjyd_hero_3_blasters.jpg',
     motionClass: 'fd308-motion-2',
-    objectPos: 'object-[50%_52%]',
+    objectPos: 'object-[50%_50%]',
   },
   {
-    subtitle: 'Convertible triangular stand mode for upright viewing while charging',
-    image: '/src/assets/images/fd308_triangle_stand_1796218536883.jpg',
+    subtitle: 'Rotatable front projection lens engineered for sharp targets in indoor play',
+    image: '/src/assets/images/cjyd_hero_4_projector.jpg',
     motionClass: 'fd308-motion-3',
-    objectPos: 'object-[48%_52%]',
+    objectPos: 'object-[50%_50%]',
   },
   {
-    subtitle: 'Designed for clean, clutter-free modern workspaces',
-    image: '/src/assets/images/fd308_lifestyle_desk_1796218537529.jpg',
+    subtitle: 'Builds hand-eye coordination, visual perception, and teamwork for ages 7–14',
+    image: '/src/assets/images/cjyd_hero_5_playset.jpg',
     motionClass: 'fd308-motion-4',
-    objectPos: 'object-[52%_58%]',
+    objectPos: 'object-[50%_50%]',
   },
 ];
 
@@ -69,7 +69,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   selectedVariantIdx,
   onSelectVariant,
   pricing,
-  currency,
+  currency: _currency,
   onOrderNow,
 }) => {
   const [quantity, setQuantity] = useState(1);
@@ -121,13 +121,13 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   return (
     <section className="relative w-full min-h-[100dvh] bg-[#020617] flex flex-col justify-between overflow-hidden">
-      {/* Ambient Studio Blue Atmosphere */}
+      {/* Subtle Studio Blue Atmosphere */}
       <div
-        className="absolute inset-0 pointer-events-none z-0 bg-[radial-gradient(ellipse_90%_55%_at_50%_50%,rgba(14,116,144,0.16),rgba(2,6,23,0)_72%)] studio-blue-sweep"
+        className="absolute inset-0 pointer-events-none z-0 bg-[radial-gradient(ellipse_90%_55%_at_50%_50%,rgba(56,189,248,0.14),rgba(2,6,23,0)_72%)] studio-blue-sweep"
         aria-hidden="true"
       />
 
-      {/* Full-Screen Edge-to-Edge Animated FD-308 Hero Background */}
+      {/* Full-Screen Edge-to-Edge Animated Product Hero Background */}
       <div className="absolute inset-0 w-full h-full overflow-hidden z-0" aria-hidden="true">
         {CINEMATIC_FRAMES.map((frame, idx) => {
           const isActive = currentScene === idx;
@@ -146,11 +146,11 @@ export const HomePage: React.FC<HomePageProps> = ({
             >
               <img
                 src={frame.image}
-                alt="Auggie Tech FD-308 3-in-1 Magnetic Foldable Wireless Charger"
+                alt="Auggie Tech Children's Laser Battle Gun and Projection Toy Set"
                 loading={idx === 0 ? 'eager' : 'lazy'}
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className={`fd308-hero-img w-full h-full object-cover ${frame.objectPos} select-none filter brightness-[1.12] contrast-[1.08] saturate-[1.05] ${
+                className={`fd308-hero-img w-full h-full object-cover ${frame.objectPos} select-none ${
                   isActive ? frame.motionClass : ''
                 }`}
               />
@@ -159,53 +159,55 @@ export const HomePage: React.FC<HomePageProps> = ({
         })}
       </div>
 
-      {/* Crisp Edge-Only Legibility Shading (Center Phone & Charger Stay Unobscured and Sharp) */}
+      {/* Measured Edge-Only Legibility Scrims (Center Product Stays Unobscured and True-Color) */}
       <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden" aria-hidden="true">
-        <div className="absolute inset-x-0 top-0 h-[25%] bg-gradient-to-b from-[#020617]/75 via-[#020617]/20 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 h-[20%] bg-gradient-to-t from-[#020617]/85 via-[#020617]/22 to-transparent" />
-        <div className="hidden md:block absolute inset-0 bg-[radial-gradient(ellipse_78%_70%_at_52%_54%,transparent_54%,rgba(2,6,23,0.45)_100%)]" />
+        <div className="absolute inset-x-0 top-0 h-[28%] bg-gradient-to-b from-[#0b1424]/78 via-[#0b1424]/25 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 h-[22%] bg-gradient-to-t from-[#0b1424]/88 via-[#0b1424]/26 to-transparent" />
+        <div className="hidden md:block absolute inset-0 bg-[radial-gradient(ellipse_78%_70%_at_52%_54%,transparent_54%,rgba(2,6,23,0.4)_100%)]" />
       </div>
 
-      {/* Top-Left Product Heading Above the Full-Screen Animation */}
-      <div className="relative z-20 pt-[70px] sm:pt-[96px] lg:pt-[104px] px-3.5 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full text-left pointer-events-none">
-        <div className="max-w-full sm:max-w-2xl lg:max-w-3xl">
-          <p className="text-[10px] sm:text-xs font-bold tracking-[0.24em] sm:tracking-[0.3em] text-cyan-400 uppercase mb-1 sm:mb-1.5 [text-shadow:0_2px_12px_rgba(2,6,23,0.95)]">
-            AUGGIE TECH
+      {/* Top-Left Product Heading */}
+      <div className="relative z-20 pt-[84px] sm:pt-[102px] lg:pt-[108px] px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full text-left pointer-events-none">
+        <div className="max-w-full sm:max-w-2xl">
+          <p className="text-xs font-semibold text-sky-300 mb-1.5 [text-shadow:0_2px_12px_rgba(2,6,23,0.9)]">
+            Auggie Tech
           </p>
-          <h1 className="text-[1.4rem] min-[390px]:text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-black text-white tracking-tight leading-[1.1] sm:leading-[1.08] [text-shadow:0_3px_20px_rgba(2,6,23,0.98)]">
-            3-in-1 Magnetic <span className="text-cyan-400">Wireless Charging Station</span>
+          <h1 className="text-2xl min-[390px]:text-[1.75rem] sm:text-4xl lg:text-[2.85rem] font-extrabold text-white tracking-tight leading-[1.12] [text-shadow:0_2px_18px_rgba(2,6,23,0.9)]">
+            Children&apos;s Laser Battle{' '}
+            <span className="text-sky-300">Gun &amp; Projection Set</span>
           </h1>
           <p
             key={currentScene}
-            className="caption-reveal text-slate-100 text-xs sm:text-sm lg:text-base font-medium mt-1.5 sm:mt-2 max-w-xl min-h-[1.25rem] [text-shadow:0_2px_14px_rgba(2,6,23,0.98)]"
+            className="caption-reveal text-slate-100 text-xs sm:text-sm lg:text-[15px] font-normal leading-relaxed mt-2 max-w-xl min-h-[1.25rem] [text-shadow:0_2px_14px_rgba(2,6,23,0.95)]"
           >
             {activeFrame.subtitle}
           </p>
         </div>
       </div>
 
-      {/* Bottom Purchasing Bar (Clean Dark Surface, Variant + Quantity Stepper + ORDER NOW) */}
-      <div className="relative z-20 pb-3 sm:pb-6 lg:pb-8 px-3 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
-        <div className="bg-[#091224]/92 border border-cyan-500/35 rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 shadow-2xl flex flex-col lg:flex-row items-center justify-between gap-3 sm:gap-5 w-full max-w-full">
-          {/* Price, Variant & Quantity Selector */}
-          <div className="flex flex-wrap items-center justify-between lg:justify-start gap-3 sm:gap-6 w-full lg:w-auto min-w-0">
+      {/* Bottom Purchasing Strip — Clean, Flat, Translucent Navy */}
+      <div className="relative z-20 pb-4 sm:pb-6 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
+        <div className="bg-[#0e192d]/88 backdrop-blur-md border border-white/12 rounded-2xl px-4 py-3.5 sm:px-6 sm:py-4 shadow-xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 w-full max-w-full">
+          {/* Price, Variant & Quantity */}
+          <div className="flex flex-wrap items-center justify-between lg:justify-start gap-x-6 gap-y-3 min-w-0">
             <div className="shrink-0">
-              <div className="flex items-center gap-2 mb-0.5">
-                <span className="text-[10px] sm:text-[11px] text-slate-400 uppercase tracking-wider font-semibold">
-                  {quantity > 1 ? `Total (${quantity}x)` : 'Price'}
-                </span>
+              <div className="flex items-center gap-2 text-xs text-slate-300 mb-0.5">
+                <span>{quantity > 1 ? `Total (${quantity}x)` : 'Price'}</span>
                 {discountPercent > 0 && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] sm:text-[10px] font-extrabold tracking-wider uppercase">
-                    {discountPercent}% OFF
-                  </span>
+                  <>
+                    <span aria-hidden="true" className="text-slate-500">·</span>
+                    <span className="text-emerald-300 font-medium tabular-nums">
+                      {discountPercent}% off
+                    </span>
+                  </>
                 )}
               </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-xl min-[375px]:text-2xl sm:text-3xl font-black text-white font-mono tabular-nums tracking-tight">
-                  {priceConfigured ? formatUsd(totalDisplayUsd) : 'Price Pending'}
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-2xl sm:text-[1.75rem] font-bold text-white tabular-nums tracking-tight">
+                  {priceConfigured ? formatUsd(totalDisplayUsd) : 'Price pending'}
                 </span>
                 {priceConfigured && totalOriginalUsd > totalDisplayUsd && (
-                  <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
+                  <span className="text-xs sm:text-sm text-slate-400 line-through tabular-nums">
                     {formatUsd(totalOriginalUsd)}
                   </span>
                 )}
@@ -213,18 +215,21 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             {cjProduct && cjProduct.variants.length > 0 && (
-              <div className="flex flex-col min-w-0 flex-1 sm:flex-initial max-w-full">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold mb-1 truncate">
-                  Option {activeVariant?.inStock ? '· In Stock' : '· Out of stock'}
-                </span>
+              <div className="flex flex-col min-w-0 flex-1 sm:flex-initial max-w-full lg:pl-6 lg:border-l lg:border-white/12">
+                <label
+                  htmlFor="hero-variant-select"
+                  className="text-xs text-slate-300 mb-1 truncate"
+                >
+                  Option {activeVariant?.inStock ? '· In stock' : '· Out of stock'}
+                </label>
                 <select
+                  id="hero-variant-select"
                   value={selectedVariantIdx}
                   onChange={(e) => onSelectVariant(Number(e.target.value))}
-                  aria-label="Select product option"
-                  className="bg-[#020617] border border-cyan-500/30 rounded-xl px-2.5 py-2 text-xs font-semibold text-white focus:outline-none focus:border-cyan-400 w-full sm:w-auto max-w-full truncate"
+                  className="bg-white/[0.06] border border-white/15 hover:border-white/25 rounded-lg px-2.5 py-2 text-xs font-medium text-white focus:outline-none focus:border-sky-400 w-full sm:w-auto max-w-full truncate transition-colors"
                 >
                   {cjProduct.variants.map((v, idx) => (
-                    <option key={v.optionId} value={idx}>
+                    <option key={v.optionId} value={idx} className="bg-[#0e192d] text-white">
                       {v.variantKey}
                     </option>
                   ))}
@@ -232,57 +237,57 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-1.5 sm:gap-2 bg-[#020617] border border-cyan-500/30 rounded-xl p-1 sm:p-1.5 shrink-0">
-              <span className="text-xs text-slate-300 px-1.5 sm:px-2 font-medium">Qty:</span>
-              <button
-                type="button"
-                onClick={handleDecrease}
-                disabled={quantity <= 1}
-                className="w-9 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
-                aria-label="Decrease quantity"
-              >
-                <Minus className="w-4 h-4" />
-              </button>
-              <span className="text-white font-bold text-sm sm:text-base px-2 font-mono tabular-nums">
-                {quantity}
-              </span>
-              <button
-                type="button"
-                onClick={handleIncrease}
-                disabled={variantOutOfStock || quantity >= maxSelectableQty}
-                className="w-9 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 hover:text-white flex items-center justify-center transition-colors border border-slate-800 active:scale-95 focus-visible:outline-2 focus-visible:outline-cyan-400"
-                aria-label="Increase quantity"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
+            <div className="flex items-center gap-2 shrink-0 lg:pl-6 lg:border-l lg:border-white/12">
+              <span className="text-xs text-slate-300">Qty</span>
+              <div className="flex items-center border border-white/15 rounded-lg bg-white/[0.04] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={handleDecrease}
+                  disabled={quantity <= 1}
+                  className="w-9 h-9 hover:bg-white/[0.08] disabled:opacity-35 text-slate-200 hover:text-white flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-sky-400"
+                  aria-label="Decrease quantity"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-white font-semibold text-sm w-8 text-center tabular-nums">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleIncrease}
+                  disabled={variantOutOfStock || quantity >= maxSelectableQty}
+                  className="w-9 h-9 hover:bg-white/[0.08] disabled:opacity-35 text-slate-200 hover:text-white flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-sky-400"
+                  aria-label="Increase quantity"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Primary Order Action */}
-          <div className="w-full lg:w-auto">
-            <button
-              type="button"
-              disabled={!priceConfigured || variantOutOfStock}
-              title={
-                variantOutOfStock
-                  ? 'Selected option is currently out of stock.'
-                  : !priceConfigured
-                    ? 'Selling price has not been set in the store admin yet.'
-                    : undefined
-              }
-              onClick={() => onOrderNow(quantity)}
-              className="w-full lg:w-auto min-h-[46px] sm:min-h-[48px] px-6 sm:px-10 py-3 sm:py-3.5 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm sm:text-base rounded-xl shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2.5 transition-all active:scale-95 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Zap className="w-5 h-5 fill-current" />
-              <span>
-                {variantOutOfStock
-                  ? 'OUT OF STOCK'
-                  : priceConfigured
-                    ? 'ORDER NOW'
-                    : 'PRICE PENDING'}
-              </span>
-            </button>
-          </div>
+          {/* Primary Action */}
+          <button
+            type="button"
+            disabled={!priceConfigured || variantOutOfStock}
+            title={
+              variantOutOfStock
+                ? 'Selected option is currently out of stock.'
+                : !priceConfigured
+                  ? 'Selling price has not been set in the store admin yet.'
+                  : undefined
+            }
+            onClick={() => onOrderNow(quantity)}
+            className="w-full lg:w-auto min-h-[44px] px-7 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg shadow-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-300 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <span>
+              {variantOutOfStock
+                ? 'Out of stock'
+                : priceConfigured
+                  ? 'Order now'
+                  : 'Price pending'}
+            </span>
+            {priceConfigured && !variantOutOfStock && <ArrowRight className="w-4 h-4" />}
+          </button>
         </div>
       </div>
     </section>

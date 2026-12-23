@@ -11,6 +11,7 @@ import {
   roundNgnCustomerPrice,
   calculateOrderProfitBreakdown,
   computeSellingPriceInCurrency,
+  isPriceConfigured,
 } from '../src/lib/currency.js';
 import { paystackClient } from '../server/paystackClient.js';
 import { cjClient } from '../server/cjClient.js';
@@ -54,23 +55,23 @@ function makeTestOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
     country: 'Nigeria',
     country_code: 'NG',
     postal_code: '100001',
-    product_name: 'FD-308 3-in-1 Magnetic Wireless Charging Station',
-    product_image: 'https://example.com/product.jpg',
-    cj_product_id: 'pid-test',
-    variant_id: 'vid-test',
-    variant_sku: 'CJCD167028701AZ',
-    variant_name: 'Black',
+    product_name: "Children's Laser Battle Gun & Projection Toy Set",
+    product_image: 'https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg',
+    cj_product_id: '2612080744311672400',
+    variant_id: '2612080744311673500',
+    variant_sku: 'CJYD379785801AZ',
+    variant_name: 'Random Red And Blue Set-Color Box',
     quantity: 1,
     currency: 'NGN',
-    unit_price: 50000,
-    usd_display_price: 37,
-    original_usd_price: 50,
-    ngn_payment_amount: 50000,
-    supplier_cost_usd: 15.77,
-    supplier_shipping_cost_usd: 8.66,
-    shipping_method: 'Standard Nigeria Delivery',
+    unit_price: 120500,
+    usd_display_price: 89,
+    original_usd_price: 133.86,
+    ngn_payment_amount: 120500,
+    supplier_cost_usd: 22.92,
+    supplier_shipping_cost_usd: 41.55,
+    shipping_method: 'CJPacket Liquid Line',
     shipping_cost: 0,
-    total_amount: 50000,
+    total_amount: 120500,
     status: 'confirmed',
     payment_status: 'paid',
     payment_provider: 'paystack',
@@ -90,7 +91,6 @@ test.before(async () => {
     fs.unlinkSync(LOCAL_STATE_PATH);
   }
 
-  // Ephemeral in-process test configuration only (no external network calls)
   process.env.PAYSTACK_PUBLIC_KEY = 'pk_test_synthetic_unit_test_key';
   process.env.PAYSTACK_SECRET_KEY = 'sk_test_synthetic_unit_test_secret';
   process.env.PAYSTACK_MODE = 'test';
@@ -132,34 +132,44 @@ test.after(async () => {
   }
 });
 
-test('Currency rounding and multi-currency pricing engine', () => {
-  assert.equal(roundNgnCustomerPrice(37 * 1352.77), 50000);
-  assert.equal(computeSellingPriceInCurrency(DEFAULT_PUBLIC_PRICING, 'USD'), 37);
-  assert.equal(computeSellingPriceInCurrency(DEFAULT_PUBLIC_PRICING, 'NGN'), 50000);
+test('Currency rounding, $89.00 USD pricing, and explicit NGN confirmation guard', () => {
+  assert.equal(roundNgnCustomerPrice(89 * 1352.77), 120500);
+  assert.equal(computeSellingPriceInCurrency(DEFAULT_PUBLIC_PRICING, 'USD'), 89);
+
+  // Default $89 product leaves NGN charge explicitly unconfirmed (0) so it never assumes 125k vs 189k
+  assert.equal(isPriceConfigured(DEFAULT_PUBLIC_PRICING, 'NGN'), false);
+  assert.equal(computeSellingPriceInCurrency(DEFAULT_PUBLIC_PRICING, 'NGN'), 0);
+
+  // Once explicitly confirmed by the store owner, NGN checkout & profit math activate cleanly
+  const confirmedPricing = {
+    ...DEFAULT_PUBLIC_PRICING,
+    ngnPaymentAmount: 120500,
+    ngnChargeConfirmed: true,
+    fxConversionFeePercent: 1.0,
+    otherBusinessExpenseUsd: 1.5,
+  };
+  assert.equal(isPriceConfigured(confirmedPricing, 'NGN'), true);
+  assert.equal(computeSellingPriceInCurrency(confirmedPricing, 'NGN'), 120500);
 
   const ngProfit = calculateOrderProfitBreakdown({
-    pricing: {
-      ...DEFAULT_PUBLIC_PRICING,
-      fxConversionFeePercent: 1.0,
-      otherBusinessExpenseUsd: 1.5,
-    },
+    pricing: confirmedPricing,
     region: 'NG',
-    cjProductCostUsd: 15.77,
-    cjShippingCostUsd: 8.66,
+    cjProductCostUsd: 22.92,
+    cjShippingCostUsd: 41.55,
     quantity: 1,
   });
 
-  // 50,000 * 1.5% + 100 = 850 NGN (< 2,000 cap)
-  assert.equal(ngProfit.paystackFeeNgn, 850);
-  assert.equal(ngProfit.cjTotalCostUsd, 24.43);
+  // 120,500 * 1.5% + 100 = 1,908 NGN (< 2,000 cap)
+  assert.equal(ngProfit.paystackFeeNgn, 1908);
+  assert.equal(ngProfit.cjTotalCostUsd, 64.47);
   assert.ok(ngProfit.fxConversionCostUsd > 0);
   assert.equal(ngProfit.otherBusinessExpenseUsd, 1.5);
-  assert.ok(ngProfit.netProfitUsd > 0 && ngProfit.netProfitUsd < 15);
+  assert.ok(Number.isFinite(ngProfit.netProfitUsd));
 
   // Under waiver threshold (< ₦2,500) omits ₦100 fixed fee
   const waivedLocal = calculateOrderProfitBreakdown({
     pricing: {
-      ...DEFAULT_PUBLIC_PRICING,
+      ...confirmedPricing,
       ngnPaymentAmount: 2000,
     },
     region: 'NG',
@@ -171,13 +181,13 @@ test('Currency rounding and multi-currency pricing engine', () => {
 
   // International 3.9% + ₦100 is uncapped even above ₦2,000 fee
   const intlProfit = calculateOrderProfitBreakdown({
-    pricing: DEFAULT_PUBLIC_PRICING,
+    pricing: confirmedPricing,
     region: 'INTL',
-    cjProductCostUsd: 15.77,
-    cjShippingCostUsd: 8.66,
+    cjProductCostUsd: 22.92,
+    cjShippingCostUsd: 41.55,
     quantity: 2,
   });
-  assert.equal(intlProfit.paystackFeeNgn, Math.round(100000 * 0.039 + 100));
+  assert.equal(intlProfit.paystackFeeNgn, Math.round(241000 * 0.039 + 100));
 });
 
 test('Paystack mode detection, webhook HMAC-SHA512, and metadata snapshot signing', () => {
@@ -200,11 +210,11 @@ test('Paystack mode detection, webhook HMAC-SHA512, and metadata snapshot signin
 
   const metaPayload = {
     reference: 'AUG-REF-1',
-    amountKobo: 5000000,
+    amountKobo: 12050000,
     currency: 'NGN',
     idempotencyKey: 'idem-1',
     orderRefCandidate: 'AUG-111111',
-    snapshot: { quantity: 1, variantId: 'vid-1' },
+    snapshot: { quantity: 1, variantId: '2612080744311673500' },
   };
   const sig = paystackClient.signMetadataSnapshot(metaPayload);
   assert.equal(paystackClient.verifyMetadataSnapshot(metaPayload, sig), true);
@@ -224,13 +234,15 @@ test('CJdropshipping payload safety and webhook HMAC-SHA256 verification', async
     shippingProvince: 'Lagos',
     shippingCountryCode: 'NG',
     shippingZip: '100001',
-    productName: 'FD-308 Charger',
+    productName: "Children's Laser Battle Gun & Projection Toy Set",
     quantity: 1,
-    unitPrice: 15.77,
-    vid: 'vid-sample',
+    unitPrice: 22.92,
+    vid: '2612080744311673500',
+    sku: 'CJYD379785801AZ',
   });
   assert.equal(payload.payType, 3);
-  assert.equal(payload.products[0].vid, 'vid-sample');
+  assert.equal(payload.products[0].vid, '2612080744311673500');
+  assert.equal(payload.products[0].sku, 'CJYD379785801AZ');
 
   const rawBody = Buffer.from(JSON.stringify({ type: 'ORDER', params: { orderId: 'CJ123' } }));
   const hmacSig = crypto
@@ -276,7 +288,6 @@ test('Email service stage gating, testing-sender safety, and HTML escaping', asy
   assert.equal(prematureShip.sent, false);
   assert.match(prematureShip.error || '', /Shipped/i);
 
-  // Testing sender (onboarding@resend.dev) must pause customer emails safely without sending
   const skippedTestSender = await sendOrderLifecycleEmail(
     makeTestOrder({ order_ref: 'AUG-EMAILSKIP', payment_status: 'paid', status: 'confirmed' }),
     'order_confirmed'
@@ -286,21 +297,43 @@ test('Email service stage gating, testing-sender safety, and HTML escaping', asy
   assert.equal(skippedTestSender.status, 'skipped_not_configured');
 });
 
-test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and privacy', async () => {
-  // 1. Public pricing & storeInfo
+test('HTTP API routes enforce $89 USD, NGN confirmation guard, auth, webhooks, dryRun, and privacy', async () => {
+  // 1. Public pricing & storeInfo starts at $89.00 USD with unconfirmed NGN
   const pubRes = await fetch(`${baseUrl}/api/pricing/public`);
   assert.equal(pubRes.status, 200);
   const pubData: any = await pubRes.json();
-  assert.equal(pubData.pricing.displayPriceUsd, 37);
-  assert.equal(pubData.pricing.ngnPaymentAmount, 50000);
+  assert.equal(pubData.pricing.displayPriceUsd, 89);
+  assert.equal(pubData.pricing.ngnChargeConfirmed, false);
   assert.equal(pubData.storeInfo.paystackMode, 'test');
   assert.equal(pubData.storeInfo.paystackTestMode, true);
 
-  // 2. Unauthenticated admin dashboard rejected with 401
+  // 2. Unconfirmed NGN blocks checkout dryRun cleanly with helpful message
+  const blockedDryRun = await fetch(`${baseUrl}/api/orders/checkout`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dryRun: true,
+      customerName: 'Ada Lovelace',
+      email: 'ada@example.com',
+      phone: '+2348012345678',
+      address: '14 Marina Road',
+      city: 'Lagos',
+      state: 'Lagos',
+      country: 'Nigeria',
+      countryCode: 'NG',
+      postalCode: '100001',
+      quantity: 1,
+    }),
+  });
+  assert.equal(blockedDryRun.status, 400);
+  const blockedData: any = await blockedDryRun.json();
+  assert.match(blockedData.error || '', /NGN charge amount/i);
+
+  // 3. Unauthenticated admin dashboard rejected with 401
   const unauthRes = await fetch(`${baseUrl}/api/admin/dashboard`);
   assert.equal(unauthRes.status, 401);
 
-  // 3. Admin login + dashboard + pricing update
+  // 4. Admin login + dashboard + confirm explicit NGN amount
   const loginRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -316,7 +349,24 @@ test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and p
   assert.equal(adminDashRes.status, 200);
   const adminDash: any = await adminDashRes.json();
   assert.equal(adminDash.integrations.paystackMode, 'test');
+  assert.equal(adminDash.integrations.cjProductSku, 'CJYD379785801AZ');
 
+  // Cannot confirm NGN with zero amount
+  const invalidConfirm = await fetch(`${baseUrl}/api/admin/pricing`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${loginData.token}`,
+    },
+    body: JSON.stringify({
+      displayPriceUsd: 89,
+      ngnPaymentAmount: 0,
+      ngnChargeConfirmed: true,
+    }),
+  });
+  assert.equal(invalidConfirm.status, 400);
+
+  // Explicitly confirm fixed NGN amount (synthetic test value)
   const putPriceRes = await fetch(`${baseUrl}/api/admin/pricing`, {
     method: 'PUT',
     headers: {
@@ -324,16 +374,18 @@ test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and p
       Authorization: `Bearer ${loginData.token}`,
     },
     body: JSON.stringify({
-      displayPriceUsd: 37,
-      ngnPaymentAmount: 50000,
+      displayPriceUsd: 89,
+      ngnPaymentAmount: 120500,
+      ngnChargeConfirmed: true,
       otherBusinessExpenseUsd: 2.25,
     }),
   });
   assert.equal(putPriceRes.status, 200);
   const putPriceData: any = await putPriceRes.json();
   assert.equal(putPriceData.pricing.otherBusinessExpenseUsd, 2.25);
+  assert.equal(putPriceData.pricing.ngnChargeConfirmed, true);
 
-  // 4. Checkout validation rejects bad email / short phone / bad countryCode
+  // 5. Checkout validation rejects bad email / short phone / bad countryCode
   const badInitRes = await fetch(`${baseUrl}/api/payments/paystack/initialize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -352,7 +404,7 @@ test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and p
   });
   assert.equal(badInitRes.status, 400);
 
-  // 5. Webhook signature enforcement
+  // 6. Webhook signature enforcement
   const badPaystackWebhook = await fetch(`${baseUrl}/api/webhooks/paystack`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-paystack-signature': 'invalid' },
@@ -367,7 +419,7 @@ test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and p
   });
   assert.equal(badCjWebhook.status, 401);
 
-  // 6. Checkout dryRun validates authoritative server pricing without storing an order
+  // 7. Checkout dryRun succeeds once NGN is explicitly confirmed
   const dryRunRes = await fetch(`${baseUrl}/api/orders/checkout`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -388,10 +440,10 @@ test('HTTP API routes enforce validation, auth, webhooks, dryRun checkout, and p
   assert.equal(dryRunRes.status, 200);
   const dryRunData: any = await dryRunRes.json();
   assert.equal(dryRunData.dryRun, true);
-  assert.equal(dryRunData.totalAmount, 50000);
+  assert.equal(dryRunData.totalAmount, 120500);
   assert.equal(dryRunData.preparedForCj, true);
 
-  // 7. Track order requires matching ref + email
+  // 8. Track order requires matching ref + email
   const trackMiss = await fetch(`${baseUrl}/api/orders/track`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -13,6 +13,7 @@ export interface PublicPricingConfig {
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
+  ngnChargeConfirmed?: boolean;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;

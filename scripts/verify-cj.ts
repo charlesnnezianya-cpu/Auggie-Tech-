@@ -117,9 +117,9 @@ async function runVerification() {
     country: 'United States',
     countryCode: 'US',
     postalCode: '94107',
-    productName: '3-in-1 Magnetic Wireless Charging Station',
+    productName: "Children's Laser Battle Gun & Projection Toy Set",
     quantity: 1,
-    unitPrice: 79.99,
+    unitPrice: 89.0,
   };
 
   try {

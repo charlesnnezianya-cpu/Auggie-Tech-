@@ -1,20 +1,21 @@
 import { PublicPricingConfig, SupportedCurrency } from '../types.js';
 
 export const REFERENCE_USD_TO_NGN_RATE = 1352.77;
-export const REFERENCE_CJ_PRODUCT_COST_USD = 15.77;
-export const REFERENCE_CJ_SHIPPING_COST_USD = 8.66;
+export const REFERENCE_CJ_PRODUCT_COST_USD = 22.92;
+export const REFERENCE_CJ_SHIPPING_COST_USD = 41.55;
 
 export const DEFAULT_PUBLIC_PRICING: PublicPricingConfig = {
-  pricingVersion: 2,
-  displayPriceUsd: 37.0,
-  originalDisplayPriceUsd: 50.0,
-  ngnPaymentAmount: 50000,
-  baseSellingPriceUsd: 37.0,
+  pricingVersion: 3,
+  displayPriceUsd: 89.0,
+  originalDisplayPriceUsd: 133.86,
+  ngnPaymentAmount: 0,
+  ngnChargeConfirmed: false,
+  baseSellingPriceUsd: 89.0,
   defaultCurrency: 'USD',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
   shippingPricingMode: 'flat',
-  autoSyncNgnFromFx: true,
+  autoSyncNgnFromFx: false,
   fxSource: 'fallback',
   fxLastSyncedAt: null,
   paystackLocalFeePercent: 1.5,
@@ -32,9 +33,9 @@ export const DEFAULT_PUBLIC_PRICING: PublicPricingConfig = {
       symbol: '₦',
       name: 'Nigerian Naira',
       exchangeRateFromUsd: REFERENCE_USD_TO_NGN_RATE,
-      customSellingPrice: 50000,
+      customSellingPrice: null,
     },
-    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 37.0 },
+    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 89.0 },
     { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.77, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },
     { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', exchangeRateFromUsd: 1.42, customSellingPrice: null },
@@ -43,7 +44,7 @@ export const DEFAULT_PUBLIC_PRICING: PublicPricingConfig = {
 };
 
 export function roundNgnCustomerPrice(rawNgn: number): number {
-  if (!Number.isFinite(rawNgn) || rawNgn <= 0) return 50000;
+  if (!Number.isFinite(rawNgn) || rawNgn <= 0) return 0;
   if (rawNgn >= 10000) {
     return Math.round(rawNgn / 500) * 500;
   }
@@ -77,7 +78,7 @@ export function getDisplayPriceUsd(pricing: PublicPricingConfig): number {
   ) {
     return Number(pricing.baseSellingPriceUsd.toFixed(2));
   }
-  return 37.0;
+  return 89.0;
 }
 
 export function getOriginalDisplayPriceUsd(pricing: PublicPricingConfig): number {
@@ -88,7 +89,7 @@ export function getOriginalDisplayPriceUsd(pricing: PublicPricingConfig): number
   ) {
     return Number(pricing.originalDisplayPriceUsd.toFixed(2));
   }
-  return 50.0;
+  return 133.86;
 }
 
 export function computeDiscountPercent(currentUsd: number, originalUsd: number): number {
@@ -111,7 +112,20 @@ export function getUsdToNgnRate(pricing: PublicPricingConfig): number {
   return REFERENCE_USD_TO_NGN_RATE;
 }
 
+export function isNgnChargeConfirmed(pricing: PublicPricingConfig): boolean {
+  const amount =
+    typeof pricing.ngnPaymentAmount === 'number' &&
+    Number.isFinite(pricing.ngnPaymentAmount) &&
+    pricing.ngnPaymentAmount > 0
+      ? Math.round(pricing.ngnPaymentAmount)
+      : 0;
+  return Boolean(pricing.ngnChargeConfirmed) && amount > 0;
+}
+
 export function getNgnPaymentAmount(pricing: PublicPricingConfig): number {
+  if (!pricing.ngnChargeConfirmed) {
+    return 0;
+  }
   if (
     typeof pricing.ngnPaymentAmount === 'number' &&
     Number.isFinite(pricing.ngnPaymentAmount) &&
@@ -128,7 +142,7 @@ export function getNgnPaymentAmount(pricing: PublicPricingConfig): number {
   ) {
     return Math.round(ngnEntry.customSellingPrice);
   }
-  return roundNgnCustomerPrice(getDisplayPriceUsd(pricing) * getUsdToNgnRate(pricing));
+  return 0;
 }
 
 export function formatUsd(amount: number): string {
@@ -158,7 +172,7 @@ export function getCurrencyEntry(
       symbol: '$',
       name: 'US Dollar',
       exchangeRateFromUsd: 1,
-      customSellingPrice: 37.0,
+      customSellingPrice: 89.0,
     }
   );
 }
@@ -171,7 +185,7 @@ export function isPriceConfigured(
     return getDisplayPriceUsd(pricing) > 0;
   }
   if (currency === 'NGN') {
-    return getNgnPaymentAmount(pricing) > 0;
+    return isNgnChargeConfirmed(pricing);
   }
   const entry = getCurrencyEntry(pricing, currency);
   if (

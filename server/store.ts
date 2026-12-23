@@ -27,6 +27,7 @@ export interface PricingConfig {
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
+  ngnChargeConfirmed?: boolean;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;
@@ -56,6 +57,7 @@ export interface PublicPricingConfig {
   displayPriceUsd: number;
   originalDisplayPriceUsd: number;
   ngnPaymentAmount: number;
+  ngnChargeConfirmed?: boolean;
   baseSellingPriceUsd: number | null;
   defaultCurrency: SupportedCurrency;
   nigeriaShippingFeeUsd: number;
@@ -203,17 +205,18 @@ export interface PaymentTransactionRecord {
 }
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
-  pricingVersion: 2,
-  displayPriceUsd: 37.0,
-  originalDisplayPriceUsd: 50.0,
-  ngnPaymentAmount: 50000,
-  baseSellingPriceUsd: 37.0,
+  pricingVersion: 3,
+  displayPriceUsd: 89.0,
+  originalDisplayPriceUsd: 133.86,
+  ngnPaymentAmount: 0,
+  ngnChargeConfirmed: false,
+  baseSellingPriceUsd: 89.0,
   defaultCurrency: 'USD',
   nigeriaShippingFeeUsd: 0,
   internationalShippingFeeUsd: 0,
   shippingPricingMode: 'flat',
   shippingMarkupUsd: 0,
-  autoSyncNgnFromFx: true,
+  autoSyncNgnFromFx: false,
   fxSource: 'fallback',
   fxLastSyncedAt: null,
   paystackLocalFeePercent: 1.5,
@@ -228,8 +231,8 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   paymentFeePercent: 1.5,
   paymentFeeFixedUsd: 0.07,
   currencies: [
-    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1352.77, customSellingPrice: 50000 },
-    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 37.0 },
+    { code: 'NGN', symbol: '₦', name: 'Nigerian Naira', exchangeRateFromUsd: 1352.77, customSellingPrice: null },
+    { code: 'USD', symbol: '$', name: 'US Dollar', exchangeRateFromUsd: 1, customSellingPrice: 89.0 },
     { code: 'GBP', symbol: '£', name: 'British Pound', exchangeRateFromUsd: 0.77, customSellingPrice: null },
     { code: 'EUR', symbol: '€', name: 'Euro', exchangeRateFromUsd: 0.92, customSellingPrice: null },
     { code: 'CAD', symbol: 'CA$', name: 'Canadian Dollar', exchangeRateFromUsd: 1.42, customSellingPrice: null },
@@ -644,10 +647,11 @@ function saveLocalState(state: PersistedState): void {
 
 export function toPublicPricing(config: PricingConfig): PublicPricingConfig {
   return {
-    pricingVersion: config.pricingVersion ?? 2,
+    pricingVersion: config.pricingVersion ?? 3,
     displayPriceUsd: config.displayPriceUsd,
     originalDisplayPriceUsd: config.originalDisplayPriceUsd,
     ngnPaymentAmount: config.ngnPaymentAmount,
+    ngnChargeConfirmed: Boolean(config.ngnChargeConfirmed && config.ngnPaymentAmount > 0),
     baseSellingPriceUsd: config.baseSellingPriceUsd,
     defaultCurrency: config.defaultCurrency,
     nigeriaShippingFeeUsd: config.nigeriaShippingFeeUsd,
@@ -725,7 +729,12 @@ function isLegacyDefaultPricing(config: Partial<PricingConfig>): boolean {
     Number(config.displayPriceUsd) === 31.5 &&
     Number(config.ngnPaymentAmount) === 44000;
 
-  return isVeryOldDefault || isPreviousNgnSeed || isPreviousV1Seed;
+  // Migrate old Wireless Charging Station ($37.00 / ₦50,000) v2 seed cleanly to $89.00 Laser Battle Set
+  const isLegacyWirelessChargerSeed =
+    (!config.pricingVersion || config.pricingVersion < 3) &&
+    (Number(config.displayPriceUsd) === 37 || Number(config.baseSellingPriceUsd) === 37);
+
+  return isVeryOldDefault || isPreviousNgnSeed || isPreviousV1Seed || isLegacyWirelessChargerSeed;
 }
 
 function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
@@ -744,7 +753,12 @@ function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
           Number.isFinite(ngnEntry.customSellingPrice) &&
           ngnEntry.customSellingPrice > 0
         ? Math.round(ngnEntry.customSellingPrice)
-        : DEFAULT_PRICING_CONFIG.ngnPaymentAmount;
+        : 0;
+
+  const resolvedNgnConfirmed =
+    typeof stored.ngnChargeConfirmed === 'boolean'
+      ? stored.ngnChargeConfirmed && resolvedNgn > 0
+      : Number(stored.pricingVersion || 0) >= 3 && resolvedNgn > 0;
 
   const usdEntry = baseCurrencies.find((c) => c.code === 'USD');
   const resolvedDisplayUsd =
@@ -771,7 +785,11 @@ function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
         c.exchangeRateFromUsd === 1600 && (!stored.pricingVersion || stored.pricingVersion < 2)
           ? DEFAULT_PRICING_CONFIG.currencies[0].exchangeRateFromUsd
           : c.exchangeRateFromUsd;
-      return { ...c, exchangeRateFromUsd: rate, customSellingPrice: resolvedNgn };
+      return {
+        ...c,
+        exchangeRateFromUsd: rate,
+        customSellingPrice: resolvedNgnConfirmed && resolvedNgn > 0 ? resolvedNgn : null,
+      };
     }
     if (c.code === 'USD') return { ...c, customSellingPrice: resolvedDisplayUsd };
     return c;
@@ -785,10 +803,11 @@ function normalizeStoredPricing(stored: Partial<PricingConfig>): PricingConfig {
   return {
     ...DEFAULT_PRICING_CONFIG,
     ...stored,
-    pricingVersion: 2,
+    pricingVersion: 3,
     displayPriceUsd: resolvedDisplayUsd,
     originalDisplayPriceUsd: resolvedOriginalUsd,
     ngnPaymentAmount: resolvedNgn,
+    ngnChargeConfirmed: resolvedNgnConfirmed,
     baseSellingPriceUsd: resolvedDisplayUsd,
     defaultCurrency: 'USD',
     paystackLocalFeePercent:
@@ -942,13 +961,18 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
   const nextNgnAmount =
     typeof next.ngnPaymentAmount === 'number' &&
     Number.isFinite(next.ngnPaymentAmount) &&
-    next.ngnPaymentAmount > 0
+    next.ngnPaymentAmount >= 0
       ? Math.round(next.ngnPaymentAmount)
       : typeof ngnFromCurrencies === 'number' &&
           Number.isFinite(ngnFromCurrencies) &&
           ngnFromCurrencies > 0
         ? Math.round(ngnFromCurrencies)
         : current.ngnPaymentAmount;
+
+  const nextNgnConfirmed =
+    typeof next.ngnChargeConfirmed === 'boolean'
+      ? next.ngnChargeConfirmed && nextNgnAmount > 0
+      : Boolean(current.ngnChargeConfirmed) && nextNgnAmount > 0;
 
   const sanitizedCurrencies =
     (Array.isArray(next.currencies) && next.currencies.length > 0
@@ -968,7 +992,7 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
         c.customSellingPrice > 0
           ? Number(c.customSellingPrice.toFixed(2))
           : null;
-      if (c.code === 'NGN') custom = nextNgnAmount;
+      if (c.code === 'NGN') custom = nextNgnConfirmed && nextNgnAmount > 0 ? nextNgnAmount : null;
       if (c.code === 'USD') custom = nextDisplayUsd;
       return {
         code: c.code,
@@ -982,10 +1006,11 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
   const merged: PricingConfig = {
     ...current,
     ...next,
-    pricingVersion: 2,
+    pricingVersion: 3,
     displayPriceUsd: nextDisplayUsd,
     originalDisplayPriceUsd: nextOriginalUsd,
     ngnPaymentAmount: nextNgnAmount,
+    ngnChargeConfirmed: nextNgnConfirmed,
     baseSellingPriceUsd: nextDisplayUsd,
     defaultCurrency: 'USD',
     autoSyncNgnFromFx:

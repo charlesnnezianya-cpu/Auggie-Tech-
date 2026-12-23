@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import PaystackPop from '@paystack/inline-js';
 import {
   X,
@@ -18,7 +18,13 @@ import {
   SupportedCurrency,
 } from '../types';
 import { InternationalPhoneInput } from './InternationalPhoneInput';
-import { WORLD_COUNTRIES, Country } from '../data/countries';
+import { CountrySelect } from './CountrySelect';
+import {
+  Country,
+  findCountryByCode,
+  findCountryByName,
+  validatePhoneForCountry,
+} from '../data/countries';
 import {
   computeDiscountPercent,
   computeSellingPriceInCurrency,
@@ -59,6 +65,11 @@ function generateIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const INPUT_CLASS =
+  'w-full min-h-[42px] bg-white/[0.045] border border-white/15 rounded-lg px-3 py-2 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:bg-white/[0.07] transition-colors disabled:opacity-50';
+
+const LABEL_CLASS = 'block text-xs font-medium text-slate-300 mb-1';
+
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
@@ -72,20 +83,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onTrackOrder,
 }) => {
   const [step, setStep] = useState<'form' | 'paystack' | 'success'>('form');
-  const [selectedCountry, setSelectedCountry] = useState<Country>(
-    WORLD_COUNTRIES.find((c) => c.code === 'NG') || WORLD_COUNTRIES[0]
-  );
+  const [selectedCountry, setSelectedCountry] = useState<Country>(() => findCountryByCode('NG'));
   const [phoneValue, setPhoneValue] = useState('');
   const [isPhoneValid, setIsPhoneValid] = useState(false);
 
-  const [formData, setFormData] = useState({
-    fullName: '',
-    email: '',
-    address: '',
-    city: '',
-    state: '',
-    postalCode: '',
-    country: WORLD_COUNTRIES.find((c) => c.code === 'NG')?.name || 'Nigeria',
+  const [formData, setFormData] = useState(() => {
+    const ng = findCountryByCode('NG');
+    return {
+      fullName: '',
+      email: '',
+      address: '',
+      city: '',
+      state: '',
+      postalCode: '',
+      country: ng.name,
+    };
   });
 
   const [shippingOptions, setShippingOptions] = useState<CJShippingOptionPublic[]>([]);
@@ -123,8 +135,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const isBusy = paymentPhase !== 'idle';
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
   const destinationCountryObj =
-    WORLD_COUNTRIES.find((c) => c.name === formData.country) || selectedCountry;
+    findCountryByName(formData.country) || selectedCountry;
   const destinationCode = destinationCountryObj?.code || 'NG';
+
+  const handlePhoneInputChange = useCallback(
+    (phone: string, country: Country, isValid: boolean) => {
+      setPhoneValue(phone);
+      setSelectedCountry(country);
+      setIsPhoneValid(isValid);
+    },
+    []
+  );
 
   // Reset form alerts cleanly when opened and load Paystack public mode config
   useEffect(() => {
@@ -196,6 +217,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const shippingCostUsd = selectedShipping ? selectedShipping.shippingCostUsd : 0;
   const subtotalUsd = Number((unitDisplayUsd * quantity).toFixed(2));
   const originalSubtotalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
+  const savingsUsd =
+    originalSubtotalUsd > subtotalUsd ? Number((originalSubtotalUsd - subtotalUsd).toFixed(2)) : 0;
   const displayTotalUsd = Number((subtotalUsd + shippingCostUsd).toFixed(2));
 
   // Paystack Payment Stage (Authoritative transaction currency calculation)
@@ -223,19 +246,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const productThumb =
     activeVariant?.image ||
     cjProduct?.images?.[0] ||
-    '/src/assets/images/fd308_unfolded_trio_1796218535155.jpg';
+    '/src/assets/images/cjyd_feature_main.jpg';
 
-  const handleCountryDropdownChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const found = WORLD_COUNTRIES.find((c) => c.name === e.target.value);
-    if (found) {
-      setFormData({ ...formData, country: found.name });
-    }
+  const handleDestinationCountrySelect = (country: Country) => {
+    setFormData((prev) => ({ ...prev, country: country.name }));
   };
 
-  const verifyPaymentOnBackend = async (
-    reference: string,
-    cancelled = false
-  ) => {
+  const verifyPaymentOnBackend = async (reference: string, cancelled = false) => {
     setPaymentPhase('verifying');
     setErrorMsg('');
     setStatusNotice('');
@@ -248,8 +265,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       });
 
       if (!verifyResult.ok || !verifyResult.data) {
-        // Server or database error during verification: preserve Paystack session & reference
-        // so customer can retry verification instead of silently kicking back to checkout form.
         setStep('paystack');
         setErrorMsg(
           verifyResult.error ||
@@ -261,7 +276,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       const verifyData = verifyResult.data;
 
       if (!verifyData.verified || !verifyData.orderRef) {
-        // Paystack explicitly reported cancelled, abandoned, or declined: NO order was created
         setIdempotencyKey(generateIdempotencyKey());
         setPaystackSession(null);
         setStep('form');
@@ -312,9 +326,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         setIdempotencyKey(generateIdempotencyKey());
         setPaystackSession(null);
         setStep('form');
-        setErrorMsg(
-          err?.message || 'Unable to open Paystack payment window. Please try again.'
-        );
+        setErrorMsg(err?.message || 'Unable to open Paystack payment window. Please try again.');
         setPaymentPhase('idle');
       },
     });
@@ -325,7 +337,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (isBusy) return;
 
     if (variantOutOfStock) {
-      setErrorMsg('The selected product option is currently out of stock. Please choose another option.');
+      setErrorMsg(
+        'The selected product option is currently out of stock. Please choose another option.'
+      );
       return;
     }
 
@@ -337,7 +351,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
 
     if (!txPriceConfigured || txUnitPrice <= 0) {
-      setErrorMsg('Product payment configuration has not been completed in the Admin Dashboard yet.');
+      setErrorMsg(
+        txCurrency === 'NGN'
+          ? 'The final NGN charge amount for this product is awaiting confirmation in the Admin Dashboard before checkout can be completed.'
+          : 'Product payment configuration has not been completed in the Admin Dashboard yet.'
+      );
       return;
     }
 
@@ -354,8 +372,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       return;
     }
 
-    if (!isPhoneValid) {
-      setErrorMsg('Please enter a valid international phone number.');
+    const validatedPhone = validatePhoneForCountry(phoneValue, selectedCountry.code);
+    if (!isPhoneValid && !validatedPhone.isValid) {
+      setErrorMsg(
+        `Please enter a valid ${selectedCountry.name} phone number (${selectedCountry.dialCode}).`
+      );
       return;
     }
 
@@ -364,9 +385,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setStatusNotice('');
 
     const trimmedPhone = phoneValue.trim();
-    const fullPhoneNumber = trimmedPhone.startsWith('+')
-      ? trimmedPhone
-      : `${selectedCountry.dialCode} ${trimmedPhone}`;
+    const fullPhoneNumber =
+      validatedPhone.e164 ||
+      (trimmedPhone.startsWith('+')
+        ? trimmedPhone
+        : `${selectedCountry.dialCode} ${trimmedPhone}`);
 
     try {
       const initResult = await safeFetchJson<any>('/api/payments/paystack/initialize', {
@@ -396,7 +419,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       }
       const initData = initResult.data;
 
-      // Duplicate payment guard: if checkout session already paid, show verified confirmation
       if (initData.alreadyPaid && initData.orderRef) {
         setOrderRef(initData.orderRef);
         setPaymentReference(initData.paymentReference || '');
@@ -443,83 +465,82 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-2.5 sm:p-6">
+    <div className="fixed inset-0 z-50 overflow-y-auto flex items-start sm:items-center justify-center p-0 sm:p-6">
       <div
-        className="fixed inset-0 bg-slate-950/85 backdrop-blur-md transition-opacity"
+        className="fixed inset-0 bg-[#050b16]/80 backdrop-blur-sm transition-opacity"
         onClick={handleClose}
       />
 
-      <div className="relative bg-slate-950 border border-cyan-500/40 rounded-2xl sm:rounded-3xl max-w-2xl w-full p-4 sm:p-8 shadow-2xl z-10 overflow-hidden my-auto">
+      <div className="relative bg-[#0e192d] sm:border border-white/12 sm:rounded-2xl max-w-2xl w-full min-h-[100dvh] sm:min-h-0 px-5 py-6 sm:px-8 sm:py-7 shadow-2xl z-10 overflow-visible sm:my-auto">
         {step === 'form' ? (
           <div>
-            <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-900 mb-5 sm:mb-6">
+            {/* Clean Modal Header */}
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-white/10 mb-5">
               <div className="min-w-0">
-                <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-0.5 truncate">
-                  Auggie Tech Secure Checkout{' '}
-                  {paystackConfig.configured && paystackConfig.testMode ? '· Test Mode' : ''}
-                </span>
-                <h2 className="text-lg sm:text-2xl font-black text-white">
-                  Customer Shipping & Details
+                <p className="text-xs font-medium text-sky-300 mb-0.5">
+                  Auggie Tech checkout
+                  {paystackConfig.configured && paystackConfig.testMode ? ' · Test mode' : ''}
+                </p>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Shipping &amp; payment details
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={handleClose}
                 disabled={isBusy}
-                className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-white disabled:opacity-40"
+                className="p-2 -mr-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors disabled:opacity-40"
                 aria-label="Close checkout"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Product & Variant Summary */}
-            <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-4 mb-5 space-y-3">
-              <div className="flex items-center gap-4">
+            {/* Flat Unboxed Product Summary Row */}
+            <div className="pb-5 mb-5 border-b border-white/10 space-y-3">
+              <div className="flex items-center gap-3.5">
                 <img
                   src={productThumb}
                   alt={product.name}
+                  referrerPolicy="no-referrer"
                   onError={(e) => {
-                    const fallback = '/src/assets/images/fd308_unfolded_trio_1796218535155.jpg';
+                    const fallback = '/src/assets/images/cjyd_feature_main.jpg';
                     if (e.currentTarget.getAttribute('src') !== fallback) {
                       e.currentTarget.src = fallback;
                     }
                   }}
-                  className="w-16 h-16 object-cover rounded-xl bg-slate-950 border border-slate-800 shrink-0"
+                  className="w-16 h-16 object-contain rounded-lg bg-white p-1 shrink-0"
                 />
                 <div className="flex-1 min-w-0">
-                  <h4 className="text-white font-bold text-sm truncate">
+                  <h3 className="text-white font-semibold text-sm leading-snug line-clamp-2">
                     {cjProduct?.name || product.name}
-                  </h4>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mt-1 text-xs text-slate-300">
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-1 text-xs text-slate-400">
                     <span>
-                      Qty: <strong className="text-cyan-400 font-mono">{quantity}</strong>
+                      Qty <span className="text-slate-200 font-medium tabular-nums">{quantity}</span>
                     </span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span>Unit:</span>
-                      <strong className="text-white font-mono">
-                        {displayPriceConfigured ? formatUsd(unitDisplayUsd) : 'Price Pending'}
-                      </strong>
-                      {displayPriceConfigured && unitOriginalUsd > unitDisplayUsd && (
-                        <span className="text-slate-400 line-through font-mono text-[11px]">
-                          {formatUsd(unitOriginalUsd)}
-                        </span>
-                      )}
-                      {discountPercent > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider">
-                          {discountPercent}% OFF
-                        </span>
-                      )}
-                    </div>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      {displayPriceConfigured ? formatUsd(unitDisplayUsd) : 'Pending'} each
+                    </span>
+                    {displayPriceConfigured && unitOriginalUsd > unitDisplayUsd && (
+                      <span className="line-through tabular-nums text-slate-500">
+                        {formatUsd(unitOriginalUsd)}
+                      </span>
+                    )}
+                    {discountPercent > 0 && (
+                      <span className="text-emerald-300 font-medium tabular-nums">
+                        {discountPercent}% off
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <span className="text-[10px] text-slate-400 block">Subtotal</span>
-                  <span className="text-white font-black font-mono text-base block">
-                    {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Price Pending'}
+                  <span className="text-white font-bold text-base tabular-nums block">
+                    {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Pending'}
                   </span>
                   {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
-                    <span className="text-[11px] text-slate-400 line-through font-mono block">
+                    <span className="text-xs text-slate-400 line-through tabular-nums block">
                       {formatUsd(originalSubtotalUsd)}
                     </span>
                   )}
@@ -527,16 +548,22 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               {cjProduct && cjProduct.variants.length > 0 && (
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
-                  <span className="text-xs text-slate-400 shrink-0">Option:</span>
+                <div className="flex items-center gap-3 min-w-0">
+                  <label
+                    htmlFor="checkout-variant-select"
+                    className="text-xs text-slate-400 shrink-0"
+                  >
+                    Option
+                  </label>
                   <select
+                    id="checkout-variant-select"
                     value={selectedVariantIdx}
                     onChange={(e) => onSelectVariant(Number(e.target.value))}
                     disabled={isBusy}
-                    className="flex-1 min-w-0 max-w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400 truncate"
+                    className="flex-1 min-w-0 max-w-full bg-white/[0.045] border border-white/12 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400 truncate"
                   >
                     {cjProduct.variants.map((v, idx) => (
-                      <option key={v.optionId} value={idx}>
+                      <option key={v.optionId} value={idx} className="bg-[#0e192d] text-white">
                         {v.variantKey} (
                         {v.inStock ? `${v.stock.toLocaleString()} in stock` : 'Out of stock'})
                       </option>
@@ -547,208 +574,232 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
 
             {statusNotice && (
-              <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 text-amber-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
                 <span>{statusNotice}</span>
               </div>
             )}
 
             {errorMsg && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
             <form onSubmit={handlePayNow} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Contact Details */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Full Name *</label>
+                  <label htmlFor="checkout-name" className={LABEL_CLASS}>
+                    Full name
+                  </label>
                   <input
+                    id="checkout-name"
                     type="text"
                     required
                     maxLength={120}
+                    autoComplete="name"
                     disabled={isBusy}
                     placeholder="Alex Mercer"
                     value={formData.fullName}
                     onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Email Address *</label>
+                  <label htmlFor="checkout-email" className={LABEL_CLASS}>
+                    Email address
+                  </label>
                   <input
+                    id="checkout-email"
                     type="email"
                     required
                     maxLength={160}
+                    autoComplete="email"
                     disabled={isBusy}
                     placeholder="alex@example.com"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                    className={INPUT_CLASS}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  Phone Number (Worldwide International) *
+                <label htmlFor="checkout-phone" className={LABEL_CLASS}>
+                  Phone number
                 </label>
                 <InternationalPhoneInput
+                  id="checkout-phone"
                   value={phoneValue}
-                  onChange={(phone, country, isValid) => {
-                    setPhoneValue(phone);
-                    setSelectedCountry(country);
-                    setIsPhoneValid(isValid);
-                  }}
+                  onChange={handlePhoneInputChange}
                   defaultCountryCode={destinationCode}
+                  disabled={isBusy}
                 />
               </div>
 
+              {/* Delivery Address */}
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Delivery Address *</label>
+                <label htmlFor="checkout-address" className={LABEL_CLASS}>
+                  Delivery address
+                </label>
                 <input
+                  id="checkout-address"
                   type="text"
                   required
                   maxLength={250}
+                  autoComplete="street-address"
                   disabled={isBusy}
                   placeholder="14 Adeola Odeku Street"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                  className={INPUT_CLASS}
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">City *</label>
+                  <label htmlFor="checkout-city" className={LABEL_CLASS}>
+                    City
+                  </label>
                   <input
+                    id="checkout-city"
                     type="text"
                     required
                     maxLength={100}
+                    autoComplete="address-level2"
                     disabled={isBusy}
-                    placeholder="Lagos / Abuja"
+                    placeholder="Lagos"
                     value={formData.city}
                     onChange={(e) => setFormData({ ...formData, city: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">State / Province *</label>
+                  <label htmlFor="checkout-state" className={LABEL_CLASS}>
+                    State / Province
+                  </label>
                   <input
+                    id="checkout-state"
                     type="text"
                     required
                     maxLength={100}
+                    autoComplete="address-level1"
                     disabled={isBusy}
                     placeholder="Lagos State"
                     value={formData.state}
                     onChange={(e) => setFormData({ ...formData, state: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">Postal Code *</label>
+                  <label htmlFor="checkout-postal" className={LABEL_CLASS}>
+                    Postal code
+                  </label>
                   <input
+                    id="checkout-postal"
                     type="text"
                     required
                     maxLength={32}
+                    autoComplete="postal-code"
                     disabled={isBusy}
                     placeholder="100001"
                     value={formData.postalCode}
                     onChange={(e) => setFormData({ ...formData, postalCode: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 font-mono disabled:opacity-50"
+                    className={`${INPUT_CLASS} font-mono tabular-nums`}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Country *</label>
-                <select
-                  value={formData.country}
+                <label htmlFor="checkout-country" className={LABEL_CLASS}>
+                  Country
+                </label>
+                <CountrySelect
+                  id="checkout-country"
+                  value={destinationCode}
+                  onChange={handleDestinationCountrySelect}
                   disabled={isBusy}
-                  onChange={handleCountryDropdownChange}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400 disabled:opacity-50"
-                >
-                  {WORLD_COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.name}>
-                      {c.flag} {c.name} ({c.dialCode})
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
 
-              {/* Customer-Facing Shipping Options (DHL Official Prioritized) */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <div className="flex items-center justify-between mb-2.5">
-                  <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                    <Truck className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Shipping Method ({destinationCountryObj?.name})</span>
+              {/* Shipping Method Selection (DHL Official Prioritized at Top, Compact & Scannable) */}
+              <div className="pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Truck className="w-4 h-4 text-sky-400" />
+                    <span>Shipping method · {destinationCountryObj?.name}</span>
                   </span>
                   {loadingShipping && (
-                    <span className="text-[11px] text-cyan-400 flex items-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin" /> Loading couriers...
+                    <span className="text-xs text-sky-300 flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Loading...
                     </span>
                   )}
                 </div>
 
-                {shippingOptions.length > 0 ? (() => {
-                  const sortedWithOriginalIndex = shippingOptions.map((opt, originalIdx) => ({
-                    opt,
-                    originalIdx,
-                    isDhl: /dhl/i.test(opt.carrierName),
-                  })).sort((a, b) => (b.isDhl ? 1 : 0) - (a.isDhl ? 1 : 0));
+                {shippingOptions.length > 0 ? (
+                  (() => {
+                    const sortedWithOriginalIndex = shippingOptions
+                      .map((opt, originalIdx) => ({
+                        opt,
+                        originalIdx,
+                        isDhl: /dhl/i.test(opt.carrierName),
+                      }))
+                      .sort((a, b) => (b.isDhl ? 1 : 0) - (a.isDhl ? 1 : 0));
 
-                  return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-                      {sortedWithOriginalIndex.map(({ opt, originalIdx, isDhl }) => {
-                        const isSelected = originalIdx === selectedShippingIdx;
-                        return (
-                          <div
-                            key={opt.shippingOptionId}
-                            onClick={() => setSelectedShippingIdx(originalIdx)}
-                            className={`relative flex flex-col justify-between p-3 rounded-2xl border text-xs cursor-pointer transition-all ${
-                              isSelected
-                                ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-md shadow-cyan-500/10 ring-1 ring-cyan-400/50'
-                                : 'bg-slate-950 border-slate-800 hover:border-slate-700 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2 mb-1">
-                              <div className="flex items-center gap-2 min-w-0">
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {sortedWithOriginalIndex.map(({ opt, originalIdx, isDhl }) => {
+                          const isSelected = originalIdx === selectedShippingIdx;
+                          return (
+                            <label
+                              key={opt.shippingOptionId}
+                              onClick={() => setSelectedShippingIdx(originalIdx)}
+                              className={`flex items-start justify-between gap-3 px-3 py-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-sky-500/12 border-sky-400/70 text-white'
+                                  : 'bg-white/[0.03] border-white/12 hover:border-white/25 text-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0">
                                 <input
                                   type="radio"
                                   name="shippingMethod"
                                   checked={isSelected}
                                   onChange={() => setSelectedShippingIdx(originalIdx)}
-                                  className="accent-cyan-400 mt-0.5 shrink-0"
+                                  className="accent-sky-400 mt-0.5 shrink-0"
                                 />
-                                <span className="font-bold text-white truncate text-xs">
-                                  {isDhl ? 'DHL Official Express' : opt.carrierName}
-                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-white truncate">
+                                      {isDhl ? 'DHL Official Express' : opt.carrierName}
+                                    </span>
+                                    {isDhl && (
+                                      <span className="text-[10px] font-medium text-sky-300">
+                                        · Recommended
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                                    {opt.estimatedDelivery}{' '}
+                                    {/^\d+(-\d+)?$/.test(opt.estimatedDelivery) ? 'days' : ''}
+                                  </span>
+                                </div>
                               </div>
-                              {isDhl && (
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-extrabold uppercase tracking-wider shrink-0 border border-cyan-400/30">
-                                  Recommended
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2 mt-1 pt-1.5 border-t border-slate-800/80">
-                              <span className="text-[11px] text-slate-400">
-                                ⏱ {opt.estimatedDelivery}{' '}
-                                {/^\d+(-\d+)?$/.test(opt.estimatedDelivery) ? 'days' : ''}
-                              </span>
-                              <span className="font-mono font-bold text-cyan-300 text-xs shrink-0">
+                              <span className="font-semibold text-white text-xs shrink-0 tabular-nums">
                                 {opt.shippingCostUsd === 0 ? 'Free' : formatUsd(opt.shippingCostUsd)}
                               </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })() : (
+                            </label>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()
+                ) : (
                   <p className="text-xs text-slate-400">
                     Shipping options calculated upon destination confirmation.
                   </p>
@@ -756,8 +807,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               {(variantOutOfStock || exceedsVariantStock) && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
+                <div className="px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-300" />
                   <span>
                     {variantOutOfStock
                       ? 'This product option is currently out of stock. Select an in-stock option above.'
@@ -767,47 +818,57 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               )}
 
               {!txPriceConfigured && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
+                <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 text-amber-200 text-xs leading-relaxed flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
                   <span>
-                    Product payment price has not been configured in the Admin Dashboard yet.
+                    {txCurrency === 'NGN'
+                      ? 'The final NGN payment amount for this product is pending store confirmation. Please confirm the fixed NGN charge in the Admin Dashboard to activate Paystack checkout.'
+                      : 'Product payment price has not been configured in the Admin Dashboard yet.'}
                   </span>
                 </div>
               )}
 
-              {/* USD Order Total & Proceed to Paystack */}
-              <div className="pt-4 border-t border-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <span className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-                      Order Total ({currency}){shippingCostUsd > 0 ? ' incl. shipping' : ''}
-                    </span>
-                    {discountPercent > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[9px] font-extrabold uppercase tracking-wider">
-                        {discountPercent}% OFF
-                      </span>
-                    )}
+              {/* Clear Itemized Order Breakdown & Pay CTA */}
+              <div className="pt-4 border-t border-white/10 space-y-4">
+                <dl className="space-y-1.5 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <dt>
+                      Subtotal ({quantity} item{quantity > 1 ? 's' : ''})
+                    </dt>
+                    <dd className="tabular-nums text-white">
+                      {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Pending'}
+                    </dd>
                   </div>
-                  <div className="flex items-baseline gap-2.5">
-                    <span className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums">
-                      {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price Pending'}
-                    </span>
-                    {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
-                      <span className="text-xs sm:text-sm text-slate-400 line-through decoration-slate-400 decoration-[1.5px] font-mono tabular-nums">
-                        {formatUsd(originalSubtotalUsd)}
-                      </span>
-                    )}
-                    {txPriceConfigured && txCurrency === 'NGN' && (
-                      <span className="text-xs font-mono font-bold text-cyan-300">
-                        (≈ {formatNgn(txTotal)} NGN)
-                      </span>
-                    )}
+                  {displayPriceConfigured && savingsUsd > 0 && (
+                    <div className="flex justify-between text-emerald-300">
+                      <dt>Discount savings ({discountPercent}% off)</dt>
+                      <dd className="tabular-nums">−{formatUsd(savingsUsd)}</dd>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-300">
+                    <dt>Shipping</dt>
+                    <dd className="tabular-nums text-white">
+                      {selectedShipping
+                        ? shippingCostUsd === 0
+                          ? 'Free'
+                          : formatUsd(shippingCostUsd)
+                        : 'Calculated next'}
+                    </dd>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 mt-1">
-                    <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                    Secured by Paystack{paystackConfig.testMode ? ' (Test Mode)' : ''} · Order created after verification
-                  </span>
-                </div>
+                  <div className="flex items-baseline justify-between pt-2.5 mt-2 border-t border-white/10">
+                    <dt className="text-sm font-semibold text-white">Total ({currency})</dt>
+                    <dd className="text-right">
+                      <span className="text-2xl font-bold text-white tabular-nums">
+                        {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price pending'}
+                      </span>
+                      {txPriceConfigured && txCurrency === 'NGN' && (
+                        <span className="block text-xs font-medium text-sky-300 tabular-nums mt-0.5">
+                          Payable: {formatNgn(txTotal)} NGN
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                </dl>
 
                 <button
                   type="submit"
@@ -818,78 +879,82 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     variantOutOfStock ||
                     exceedsVariantStock
                   }
-                  className="w-full sm:w-auto px-6 sm:px-9 py-3.5 sm:py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm rounded-xl shadow-xl shadow-cyan-600/40 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {paymentPhase === 'initializing' ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>STARTING PAYSTACK...</span>
+                      <span>Starting Paystack...</span>
                     </>
                   ) : variantOutOfStock ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>OUT OF STOCK</span>
+                      <span>Out of stock</span>
                     </>
                   ) : !displayPriceConfigured || !txPriceConfigured ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>PRICE PENDING</span>
+                      <span>Price pending</span>
                     </>
                   ) : (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>BUY NOW · {formatUsd(displayTotalUsd)}</span>
+                      <span>Pay now · {formatUsd(displayTotalUsd)}</span>
                     </>
                   )}
                 </button>
+
+                <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>
+                    Secured by Paystack{paystackConfig.testMode ? ' (Test mode)' : ''} · Order created after verification
+                  </span>
+                </p>
               </div>
             </form>
           </div>
         ) : step === 'paystack' && paystackSession ? (
-          <div className="py-4 sm:py-6 text-center space-y-5">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-cyan-500/10 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+          <div className="py-8 text-center space-y-5">
+            <div className="w-12 h-12 mx-auto rounded-full bg-sky-500/15 flex items-center justify-center text-sky-400">
               {paymentPhase === 'verifying' ? (
-                <Loader2 className="w-7 h-7 animate-spin" />
+                <Loader2 className="w-6 h-6 animate-spin" />
               ) : (
-                <Lock className="w-7 h-7" />
+                <Lock className="w-6 h-6" />
               )}
             </div>
 
             <div>
-              <span className="text-[10px] text-cyan-400 font-mono font-bold uppercase tracking-wider block mb-1">
-                Paystack Secure Payment{paystackConfig.testMode ? ' · Test Mode' : ''}
-              </span>
-              <h2 className="text-xl sm:text-2xl font-black text-white">
-                Complete Your Payment
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-md mx-auto">
+              <p className="text-xs font-medium text-sky-300 mb-1">
+                Paystack secure payment{paystackConfig.testMode ? ' · Test mode' : ''}
+              </p>
+              <h2 className="text-2xl font-bold text-white">Complete your payment</h2>
+              <p className="text-sm text-slate-300 mt-1.5 max-w-md mx-auto leading-relaxed">
                 {paymentPhase === 'verifying'
                   ? 'Verifying your Paystack transaction with the server...'
-                  : 'Complete your payment in the Paystack payment window to confirm your order.'}
+                  : 'Complete your payment in the Paystack window to confirm your order.'}
               </p>
             </div>
 
-            <div className="bg-slate-900 border border-cyan-500/35 rounded-2xl p-5 max-w-md mx-auto space-y-2">
-              <div className="text-xl sm:text-2xl font-black text-white font-mono">
-                Total Payment:{' '}
+            <div className="border-y border-white/10 py-4 max-w-sm mx-auto space-y-1.5 text-xs">
+              <div className="text-xl font-bold text-white tabular-nums">
                 {paystackSession.currency === 'NGN'
                   ? `${formatNgn(paystackSession.amount)} NGN`
                   : formatUsd(paystackSession.amount)}
               </div>
-              <div className="text-xs text-slate-400 font-mono">
+              <div className="text-slate-400 font-mono">
                 Ref: <span className="text-slate-200">{paystackSession.reference}</span>
               </div>
-              <div className="text-xs text-slate-400">
-                Customer: <span className="text-slate-200">{formData.email}</span>
+              <div className="text-slate-400">
+                Email: <span className="text-slate-200">{formData.email}</span>
               </div>
             </div>
 
             {errorMsg && (
-              <div className="max-w-md mx-auto p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-300 text-xs text-left flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-                <div className="space-y-1">
-                  <p className="font-bold text-rose-200">Payment Verification Error</p>
-                  <p>{errorMsg}</p>
+              <div className="max-w-md mx-auto px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs text-left flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+                <div>
+                  <p className="font-semibold text-rose-100">Payment verification error</p>
+                  <p className="mt-0.5">{errorMsg}</p>
                 </div>
               </div>
             )}
@@ -900,10 +965,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   type="button"
                   disabled={paymentPhase === 'verifying'}
                   onClick={() => verifyPaymentOnBackend(paystackSession.reference, false)}
-                  className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
+                  className="min-h-[42px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-xs rounded-lg inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>{paymentPhase === 'verifying' ? 'Verifying...' : 'Retry Verification'}</span>
+                  <span>{paymentPhase === 'verifying' ? 'Verifying...' : 'Retry verification'}</span>
                 </button>
               ) : (
                 <button
@@ -912,10 +977,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   onClick={() =>
                     launchPaystackGateway(paystackSession.accessCode, paystackSession.reference)
                   }
-                  className="px-6 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 disabled:opacity-50"
+                  className="min-h-[42px] px-6 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-xs rounded-lg inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   <Lock className="w-4 h-4" />
-                  <span>Open Paystack Payment</span>
+                  <span>Open Paystack payment</span>
                 </button>
               )}
               <button
@@ -931,66 +996,65 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     verifyPaymentOnBackend(paystackSession.reference, true);
                   }
                 }}
-                className="px-5 py-3 bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white font-bold text-xs rounded-xl disabled:opacity-50"
+                className="min-h-[42px] px-5 py-2.5 bg-white/[0.06] hover:bg-white/[0.1] border border-white/12 text-slate-200 font-medium text-xs rounded-lg disabled:opacity-50"
               >
-                Back to Details
+                Back to details
               </button>
             </div>
           </div>
         ) : (
-          <div className="text-center py-6">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-              <CheckCircle2 className="w-8 h-8" />
+          <div className="text-center py-6 space-y-5">
+            <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/15 flex items-center justify-center text-emerald-400">
+              <CheckCircle2 className="w-6 h-6" />
             </div>
 
-            <span className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-300 font-mono text-xs font-bold border border-emerald-500/30 mb-3 inline-block">
-              Payment Verified & Order Confirmed {confirmedMode === 'test' ? '(Test Mode)' : ''}
-            </span>
+            <div>
+              <p className="text-xs font-medium text-emerald-300 mb-1">
+                Payment verified &amp; order confirmed{confirmedMode === 'test' ? ' (Test mode)' : ''}
+              </p>
+              <h2 className="text-2xl font-bold text-white">Thank you, {formData.fullName}</h2>
+              <p className="text-slate-300 text-sm max-w-md mx-auto mt-1.5 leading-relaxed">
+                Your payment for {quantity}x {activeVariant?.variantKey || 'Standard'} ({product.name}) has been verified.{' '}
+                {emailConfirmationSent
+                  ? `Confirmation updates have been sent to ${formData.email}.`
+                  : 'Save your order reference below to track live status anytime.'}
+              </p>
+            </div>
 
-            <h2 className="text-2xl font-black text-white mb-2">
-              Thank You, {formData.fullName}!
-            </h2>
-            <p className="text-slate-300 text-xs sm:text-sm max-w-sm mx-auto mb-6">
-              Your payment for {quantity}x {activeVariant?.variantKey || 'Standard'} ({product.name}) has been verified.{' '}
-              {emailConfirmationSent
-                ? `Confirmation updates have been sent to ${formData.email}.`
-                : 'Save your Order Reference below to track live order status anytime.'}
-            </p>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 max-w-xs mx-auto mb-6 text-left text-xs space-y-2 font-mono">
-              <div className="flex justify-between text-slate-400">
-                <span>Order Ref:</span>
-                <span className="font-bold text-cyan-400">{orderRef}</span>
+            <dl className="border-y border-white/10 py-4 max-w-sm mx-auto text-left text-xs space-y-2">
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">Order reference</dt>
+                <dd className="font-mono font-semibold text-sky-300">{orderRef}</dd>
               </div>
               {paymentReference && (
-                <div className="flex justify-between text-slate-400 gap-2">
-                  <span>Payment Ref:</span>
-                  <span className="text-slate-200 truncate max-w-[165px]">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-400">Payment ref</dt>
+                  <dd className="font-mono text-slate-200 truncate max-w-[190px]">
                     {paymentReference}
-                  </span>
+                  </dd>
                 </div>
               )}
-              <div className="flex justify-between text-slate-400">
-                <span>Paid Total:</span>
-                <span className="text-emerald-300 font-bold">
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">Paid total</dt>
+                <dd className="text-emerald-300 font-semibold tabular-nums">
                   {confirmedCurrency === 'NGN'
                     ? `${formatNgn(confirmedTotalNgn)} NGN`
                     : formatMoney(confirmedTotalNgn, pricing, confirmedCurrency)}
-                </span>
+                </dd>
               </div>
-              <div className="flex justify-between text-slate-400">
-                <span>Shipping:</span>
-                <span className="text-white truncate max-w-[160px]">
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">Shipping</dt>
+                <dd className="text-white truncate max-w-[190px]">
                   {selectedShipping?.carrierName || 'Standard'}
-                </span>
+                </dd>
               </div>
-              <div className="flex justify-between text-slate-400">
-                <span>Country:</span>
-                <span className="text-white">{formData.country}</span>
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">Country</dt>
+                <dd className="text-white">{formData.country}</dd>
               </div>
-            </div>
+            </dl>
 
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => {
@@ -998,17 +1062,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   handleClose();
                   onTrackOrder(ref);
                 }}
-                className="px-6 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs rounded-xl shadow-lg inline-flex items-center gap-2 transition-all"
+                className="min-h-[42px] px-6 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg inline-flex items-center gap-2 transition-colors"
               >
                 <PackageSearch className="w-4 h-4" />
-                <span>Track My Order</span>
+                <span>Track my order</span>
               </button>
               <button
                 type="button"
                 onClick={handleClose}
-                className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl transition-all"
+                className="min-h-[42px] px-6 py-2.5 bg-white/[0.06] hover:bg-white/[0.1] border border-white/12 text-white font-medium text-xs rounded-lg transition-colors"
               >
-                Return to Homepage
+                Return to home
               </button>
             </div>
           </div>

@@ -95,7 +95,7 @@ function checkRateLimit(
 }
 
 function calculateSupplierTotalUsd(order: OrderRecord): number {
-  const unitUsd = Number(order.supplier_cost_usd || 15.77);
+  const unitUsd = Number(order.supplier_cost_usd || 22.92);
   const qty = Math.max(1, Number(order.quantity) || 1);
   const shipUsd = Number(order.supplier_shipping_cost_usd || 0);
   return Number((unitUsd * qty + shipUsd).toFixed(2));
@@ -204,13 +204,16 @@ async function getLiveSyncedPricingConfig(options?: {
 
   const ngnRate = updatedCurrencies.find((c) => c.code === 'NGN')?.exchangeRateFromUsd || fxSnapshot.rates.NGN;
   const shouldSyncNgn =
-    Boolean(options?.syncNgnPrice) || Boolean(base.autoSyncNgnFromFx && fxSnapshot.source !== 'fallback');
+    Boolean(options?.syncNgnPrice) ||
+    Boolean(base.ngnChargeConfirmed && base.autoSyncNgnFromFx && fxSnapshot.source !== 'fallback');
   const nextNgnAmount = shouldSyncNgn
-    ? roundNgnCustomerPrice((base.displayPriceUsd || 37) * ngnRate)
+    ? roundNgnCustomerPrice((base.displayPriceUsd || 89) * ngnRate)
     : base.ngnPaymentAmount;
 
   const syncedCurrencies = updatedCurrencies.map((c) =>
-    c.code === 'NGN' ? { ...c, customSellingPrice: nextNgnAmount } : c
+    c.code === 'NGN'
+      ? { ...c, customSellingPrice: base.ngnChargeConfirmed && nextNgnAmount > 0 ? nextNgnAmount : null }
+      : c
   );
 
   const synced: PricingConfig = {
@@ -230,6 +233,9 @@ function computeCurrencySellingPrice(
   pricing: PricingConfig
 ): number {
   if (currencyCode === 'NGN') {
+    if (!pricing.ngnChargeConfirmed) {
+      return 0;
+    }
     if (
       typeof pricing.ngnPaymentAmount === 'number' &&
       Number.isFinite(pricing.ngnPaymentAmount) &&
@@ -246,7 +252,7 @@ function computeCurrencySellingPrice(
     ) {
       return Math.round(ngnEntry.customSellingPrice);
     }
-    return 50000;
+    return 0;
   }
 
   if (currencyCode === 'USD') {
@@ -369,7 +375,10 @@ async function buildAuthoritativeOrderDraft(
   const unitPrice = computeCurrencySellingPrice(pricing.baseSellingPriceUsd, currency, pricing);
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
     return {
-      error: `Selling price in ${currency} has not been set in the Admin Dashboard yet.`,
+      error:
+        currency === 'NGN' && !pricing.ngnChargeConfirmed
+          ? 'Final NGN charge amount has not been confirmed in the Admin Dashboard yet.'
+          : `Selling price in ${currency} has not been set in the Admin Dashboard yet.`,
     };
   }
 
@@ -383,7 +392,7 @@ async function buildAuthoritativeOrderDraft(
   const cjProductId = resolvedWithProduct?.product?.pid || null;
   const productName =
     resolvedWithProduct?.product?.name?.trim() ||
-    '3-in-1 Magnetic Wireless Charging Station';
+    "Children's Laser Battle Gun & Projection Toy Set";
   const resolvedVariant = resolvedWithProduct?.variant || null;
   const quantity = Math.max(1, Math.min(99, Math.floor(Number(body.quantity)) || 1));
 
@@ -408,11 +417,11 @@ async function buildAuthoritativeOrderDraft(
   const variantSku = resolvedVariant?.sku || TARGET_CJ_PRODUCT_SKU;
   const variantName =
     resolvedVariant?.variantKey ||
-    (body.variantName ? String(body.variantName).trim() : 'Standard Edition');
+    (body.variantName ? String(body.variantName).trim() : 'Random Red And Blue Set-Color Box');
   const supplierCostUsd =
     resolvedVariant?.supplierPriceUsd && resolvedVariant.supplierPriceUsd > 0
       ? Number(resolvedVariant.supplierPriceUsd.toFixed(2))
-      : 15.77;
+      : 22.92;
 
   let internalLogisticName = 'CJ Packet Ordinary';
   let supplierShippingCostUsd = 0;
@@ -623,7 +632,7 @@ async function executeDispatchOrderRecordToCj(
   const targetSku = getTargetCjProductSku();
   let vid = order.variant_id ? String(order.variant_id).trim() : '';
   let sku = order.variant_sku ? String(order.variant_sku).trim() : targetSku;
-  let supplierPriceUsd = order.supplier_cost_usd || 15.77;
+  let supplierPriceUsd = order.supplier_cost_usd || 22.92;
 
   if (!vid) {
     try {
@@ -1207,8 +1216,8 @@ async function executeFinalizeVerifiedPaystackOrder(
       const displayTotal =
         typeof orderToReturn.usd_display_price === 'number' && orderToReturn.usd_display_price > 0
           ? `$${(orderToReturn.usd_display_price * orderToReturn.quantity).toFixed(2)}`
-          : '$37.00';
-      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 50000).toLocaleString('en-US')}`;
+          : '$89.00';
+      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 0).toLocaleString('en-US')}`;
 
       await createAdminNotification({
         notificationKey: `new_paid_order:${orderToReturn.order_ref}`,
@@ -2304,7 +2313,7 @@ export function createApiApp(): Express {
         logisticName: String(orderData.logisticName || 'CJ Packet Ordinary').trim(),
         shippingZip,
         email: orderData.email ? String(orderData.email).trim().toLowerCase() : '',
-        productName: String(orderData.productName || '3-in-1 Magnetic Wireless Charging Station').trim(),
+        productName: String(orderData.productName || "Children's Laser Battle Gun & Projection Toy Set").trim(),
         quantity,
         unitPrice: Number(orderData.unitPrice) || 0,
         vid,
@@ -2627,8 +2636,15 @@ export function createApiApp(): Express {
       if (body.originalDisplayPriceUsd !== undefined && (!Number.isFinite(parsedOriginalUsd) || parsedOriginalUsd <= 0)) {
         return res.status(400).json({ error: 'Original crossed-out price (USD) must be greater than zero.' });
       }
-      if (body.ngnPaymentAmount !== undefined && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount <= 0)) {
-        return res.status(400).json({ error: 'Paystack payment amount (NGN) must be greater than zero.' });
+      const wantsNgnConfirmed =
+        typeof body.ngnChargeConfirmed === 'boolean' ? body.ngnChargeConfirmed : undefined;
+      if (wantsNgnConfirmed === true && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount <= 0)) {
+        return res.status(400).json({
+          error: 'Enter an explicit Paystack payment amount (NGN) greater than zero before confirming.',
+        });
+      }
+      if (body.ngnPaymentAmount !== undefined && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount < 0)) {
+        return res.status(400).json({ error: 'Paystack payment amount (NGN) cannot be negative.' });
       }
 
       if (body.syncNgnFromFx === true && Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0) {
@@ -2643,7 +2659,8 @@ export function createApiApp(): Express {
       const updated = await updatePricingConfig({
         displayPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
         originalDisplayPriceUsd: Number.isFinite(parsedOriginalUsd) && parsedOriginalUsd > 0 ? parsedOriginalUsd : undefined,
-        ngnPaymentAmount: Number.isFinite(parsedNgnAmount) && parsedNgnAmount > 0 ? parsedNgnAmount : undefined,
+        ngnPaymentAmount: Number.isFinite(parsedNgnAmount) && parsedNgnAmount >= 0 ? parsedNgnAmount : undefined,
+        ngnChargeConfirmed: wantsNgnConfirmed,
         baseSellingPriceUsd: Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0 ? parsedDisplayUsd : undefined,
         defaultCurrency: 'USD',
         autoSyncNgnFromFx: typeof body.autoSyncNgnFromFx === 'boolean' ? body.autoSyncNgnFromFx : undefined,

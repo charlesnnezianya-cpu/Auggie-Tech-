@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Send,
   AlertCircle,
+  AlertTriangle,
   Loader2,
   Mail,
   Truck,
@@ -152,7 +153,7 @@ function getSupplierStatusMeta(ord: any) {
 }
 
 function getOrderSupplierDueUsd(ord: any): number {
-  const unit = Number(ord.supplier_cost_usd || 15.77);
+  const unit = Number(ord.supplier_cost_usd || 22.92);
   const qty = Math.max(1, Number(ord.quantity) || 1);
   const ship = Number(ord.supplier_shipping_cost_usd || 0);
   return Number((unit * qty + ship).toFixed(2));
@@ -818,8 +819,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         ? ngnEntry.customSellingPrice
         : 0;
 
-  const displayUsd = pricingDraft?.displayPriceUsd ?? 37.0;
-  const originalDisplayUsd = pricingDraft?.originalDisplayPriceUsd ?? 50.0;
+  const displayUsd = pricingDraft?.displayPriceUsd ?? 89.0;
+  const originalDisplayUsd = pricingDraft?.originalDisplayPriceUsd ?? 133.86;
   const displayDiscountPct = computeDiscountPercent(displayUsd, originalDisplayUsd);
 
   const profitBreakdown = pricingDraft
@@ -901,14 +902,14 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const unreadAlerts = adminNotifications.filter((n) => !n.is_read);
 
   return (
-    <div className="min-h-screen bg-[#020617] text-white py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#0b1424] text-slate-100 py-8 px-4 sm:px-6 lg:px-8">
       <div className="max-w-7xl mx-auto">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-800 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-white/10 mb-6">
           <div>
-            <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-cyan-400 block">
-              Private Store Administration
+            <span className="text-xs font-medium text-sky-300 block mb-0.5">
+              Private store administration
             </span>
-            <h1 className="text-2xl sm:text-3xl font-black text-white">
+            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               Auggie Tech Control Center
             </h1>
           </div>
@@ -918,26 +919,26 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
               <button
                 type="button"
                 onClick={handleEnableBrowserNotifications}
-                className="px-3.5 py-2 rounded-xl bg-slate-900 border border-cyan-500/30 text-xs font-semibold text-cyan-300 hover:bg-slate-800 inline-flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-lg bg-white/[0.05] border border-white/15 text-xs font-medium text-sky-200 hover:bg-white/[0.09] inline-flex items-center gap-1.5 transition-colors"
               >
                 <Volume2 className="w-3.5 h-3.5" />
-                <span>Enable Live Sound & Browser Alerts</span>
+                <span>Enable sound alerts</span>
               </button>
             )}
             {adminToken && (
               <button
                 type="button"
                 onClick={() => setAdminToken('')}
-                className="px-4 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-lg bg-white/[0.05] border border-white/12 text-xs font-medium text-slate-300 hover:text-white inline-flex items-center gap-1.5 transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Lock Session</span>
+                <span>Lock session</span>
               </button>
             )}
             <button
               type="button"
               onClick={onExitAdmin}
-              className="px-4 py-2 rounded-xl bg-slate-900 border border-cyan-500/30 text-xs font-semibold text-cyan-300 hover:bg-slate-800 inline-flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-white/[0.05] border border-white/15 text-xs font-medium text-sky-300 hover:bg-white/[0.09] inline-flex items-center gap-1.5 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Storefront</span>
@@ -948,16 +949,16 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
         {!adminToken ? (
           <form
             onSubmit={handleAuthSubmit}
-            className="max-w-md mx-auto bg-slate-900/90 border border-cyan-500/35 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5 mt-12"
+            className="max-w-sm mx-auto bg-[#0e192d] border border-white/12 rounded-2xl p-6 sm:p-7 space-y-5 mt-14"
           >
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-              <Lock className="w-7 h-7" />
+            <div className="w-11 h-11 mx-auto rounded-full bg-sky-500/15 flex items-center justify-center text-sky-400">
+              <Lock className="w-5 h-5" />
             </div>
             <div className="text-center">
               <h2 className="text-lg font-bold text-white">
                 {authMode === 'needs_claim'
-                  ? 'Set Initial Admin Password'
-                  : 'Administrator Sign In'}
+                  ? 'Set initial admin password'
+                  : 'Administrator sign in'}
               </h2>
               <p className="text-xs text-slate-400 mt-1">
                 {authMode === 'needs_claim'
@@ -1373,7 +1374,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                 <span>
                                   Display:{' '}
                                   <strong className="text-white">
-                                    ${((ord.usd_display_price || 37.0) * (ord.quantity || 1)).toFixed(2)} USD
+                                    ${((ord.usd_display_price || 89.0) * (ord.quantity || 1)).toFixed(2)} USD
                                   </strong>
                                 </span>
                                 <span>
@@ -1983,8 +1984,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-bold text-white">Customer Selling Price, Live FX & Paystack Fees</h3>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Storefront USD display ($37.00 / $50.00 / 26% OFF) stays synced with live Google exchange rates to Paystack NGN checkout (~₦50,000 NGN). Supplier cost updates never overwrite your selling price.
+                      <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                        Storefront display price is USD ($89.00). Paystack settles in NGN using the explicit fixed NGN amount confirmed below. Supplier cost updates never overwrite your selling price.
                       </p>
                     </div>
                     <button
@@ -1998,6 +1999,18 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                     </button>
                   </div>
 
+                  {!pricingDraft.ngnChargeConfirmed && (
+                    <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs leading-relaxed flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      <div>
+                        <p className="font-bold text-amber-300">Confirmation Required: Final NGN Charge Amount</p>
+                        <p className="mt-0.5 text-amber-200/90">
+                          No NGN amount has been assumed automatically for the $89.00 USD product. Enter your desired fixed NGN amount below, check &ldquo;Confirm NGN payment amount for live Paystack checkout&rdquo;, and save to activate Paystack NGN checkout.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-xs text-cyan-300 font-semibold mb-1">
@@ -2008,7 +2021,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         step="0.01"
                         min="0.01"
                         required
-                        placeholder="37.00"
+                        placeholder="89.00"
                         value={pricingDraft.displayPriceUsd ?? ''}
                         onChange={(e) => {
                           const val = e.target.value === '' ? 0 : Number(e.target.value);
@@ -2043,7 +2056,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         step="0.01"
                         min="0"
                         required
-                        placeholder="50.00"
+                        placeholder="133.86"
                         value={pricingDraft.originalDisplayPriceUsd ?? ''}
                         onChange={(e) =>
                           setPricingDraft({
@@ -2067,10 +2080,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       <input
                         type="number"
                         step="1"
-                        min="100"
-                        required
-                        placeholder="50000"
-                        value={pricingDraft.ngnPaymentAmount ?? ''}
+                        min="0"
+                        placeholder="Enter fixed NGN"
+                        value={pricingDraft.ngnPaymentAmount || ''}
                         onChange={(e) => {
                           const val = e.target.value === '' ? 0 : Number(e.target.value);
                           const updatedCurrencies = pricingDraft.currencies.map((c) =>
@@ -2079,15 +2091,31 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                           setPricingDraft({
                             ...pricingDraft,
                             ngnPaymentAmount: val,
+                            ngnChargeConfirmed: val > 0 ? Boolean(pricingDraft.ngnChargeConfirmed) : false,
                             currencies: updatedCurrencies,
                           });
                         }}
                         className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 text-white text-sm font-mono focus:outline-none focus:border-emerald-400"
                       />
+                      <label className="inline-flex items-start gap-1.5 mt-2 text-[11px] text-emerald-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(pricingDraft.ngnChargeConfirmed && pricingDraft.ngnPaymentAmount > 0)}
+                          disabled={!pricingDraft.ngnPaymentAmount || pricingDraft.ngnPaymentAmount <= 0}
+                          onChange={(e) =>
+                            setPricingDraft({
+                              ...pricingDraft,
+                              ngnChargeConfirmed: e.target.checked,
+                            })
+                          }
+                          className="accent-emerald-400 mt-0.5 shrink-0"
+                        />
+                        <span>Confirm NGN payment amount for live Paystack checkout</span>
+                      </label>
                       <label className="inline-flex items-center gap-1.5 mt-1.5 text-[10px] text-slate-400 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={Boolean(pricingDraft.autoSyncNgnFromFx ?? true)}
+                          checked={Boolean(pricingDraft.autoSyncNgnFromFx)}
                           onChange={(e) =>
                             setPricingDraft({
                               ...pricingDraft,
@@ -2563,7 +2591,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       <h3 className="text-sm font-bold text-white">Safe Non-Purchasing CJdropshipping Verification</h3>
                       <p className="text-xs text-slate-400 mt-0.5">
                         Tests live <span className="font-mono text-slate-200">CJ_API_KEY</span> authentication, SKU{' '}
-                        <span className="font-mono text-cyan-300">{integrations?.cjProductSku || 'CJCD167028701AZ'}</span>{' '}
+                        <span className="font-mono text-cyan-300">{integrations?.cjProductSku || 'CJYD379785801AZ'}</span>{' '}
                         lookup, stock, shipping quotes, wallet balance, and dry-run order payload without creating any order or spending funds.
                       </p>
                     </div>
@@ -2587,7 +2615,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
                         <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
                           SKU: {cjVerifyReport.config?.cjProductSku} (
-                          {cjVerifyReport.config?.matchesExpectedSku ? 'Matches CJCD167028701AZ' : 'Custom SKU'})
+                          {cjVerifyReport.config?.matchesExpectedSku ? 'Matches CJYD379785801AZ' : 'Custom SKU'})
                         </span>
                         <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
                           payType: {cjVerifyReport.config?.cjPayType} (Option B Manual)
@@ -2662,7 +2690,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                   src={v.image}
                                   alt={v.variantKey}
                                   onError={(e) => {
-                                    const fallback = '/src/assets/images/fd308_front_hardware_1796218535443.jpg';
+                                    const fallback = '/src/assets/images/cjyd_feature_main.jpg';
                                     if (e.currentTarget.getAttribute('src') !== fallback) {
                                       e.currentTarget.src = fallback;
                                     }
@@ -2747,10 +2775,10 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                 <p className="text-slate-300">
                   USD Display:{' '}
                   <span className="text-white font-bold">
-                    ${((selectedOrderModal.usd_display_price || 37.0) * (selectedOrderModal.quantity || 1)).toFixed(2)}
+                    ${((selectedOrderModal.usd_display_price || 89.0) * (selectedOrderModal.quantity || 1)).toFixed(2)}
                   </span>{' '}
                   <span className="text-slate-500 line-through">
-                    ${((selectedOrderModal.original_usd_price || 50) * (selectedOrderModal.quantity || 1)).toFixed(2)}
+                    ${((selectedOrderModal.original_usd_price || 133.86) * (selectedOrderModal.quantity || 1)).toFixed(2)}
                   </span>
                 </p>
                 <p className="text-slate-300">

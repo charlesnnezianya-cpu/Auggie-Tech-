@@ -2,14 +2,11 @@ import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   Search,
-  Package,
-  CheckCircle2,
+  Check,
   Truck,
-  MapPin,
   ExternalLink,
   AlertCircle,
   Loader2,
-  Clock,
   ShieldCheck,
   RefreshCw,
 } from 'lucide-react';
@@ -56,10 +53,10 @@ interface TrackedOrder {
 }
 
 const ORDER_STAGES = [
-  { key: 'placed', label: 'Order Placed' },
-  { key: 'paid', label: 'Payment Confirmed' },
-  { key: 'processing', label: 'Preparing Shipment' },
-  { key: 'shipped', label: 'In Transit' },
+  { key: 'placed', label: 'Order placed' },
+  { key: 'paid', label: 'Payment confirmed' },
+  { key: 'processing', label: 'Preparing shipment' },
+  { key: 'shipped', label: 'In transit' },
   { key: 'delivered', label: 'Delivered' },
 ];
 
@@ -129,79 +126,81 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
   const activeStage = trackedOrder ? resolveStageIndex(trackedOrder) : 0;
 
   return (
-    <div className="min-h-screen pt-24 pb-20 bg-[#020617] text-white overflow-x-hidden">
+    <div className="min-h-screen pt-24 pb-20 bg-[#0b1424] bg-[radial-gradient(ellipse_75%_35%_at_50%_0%,rgba(56,189,248,0.1),transparent_70%)] text-slate-100 overflow-x-hidden">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
         <button
           type="button"
           onClick={onBackToHome}
-          className="inline-flex items-center gap-2 text-cyan-400 hover:text-cyan-300 text-xs font-bold uppercase tracking-wider mb-8 transition-colors"
+          className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white text-sm font-medium mb-8 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Homepage</span>
+          <span>Back to home</span>
         </button>
 
-        <div className="mb-8 sm:mb-10">
-          <p className="text-[11px] sm:text-xs font-bold tracking-[0.22em] sm:tracking-[0.28em] text-cyan-400 uppercase mb-2">
-            AUGGIE TECH ORDER TRACKING
-          </p>
-          <h1 className="text-2xl sm:text-4xl font-black text-white tracking-tight mb-3">
-            Track Your Order
+        <header className="mb-8">
+          <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight mb-2.5">
+            Track your order
           </h1>
-          <p className="text-slate-300 text-sm sm:text-base max-w-2xl">
-            Enter your Order Reference and checkout email address to view verified payment status, dispatch progress, and live shipment tracking.
+          <p className="text-slate-300 text-sm sm:text-base max-w-2xl leading-relaxed">
+            Enter your order reference and checkout email address to view payment verification, dispatch progress, and shipment tracking.
           </p>
-        </div>
+        </header>
 
-        {/* Lookup Form */}
-        <form
-          onSubmit={handleLookup}
-          className="bg-slate-900/90 border border-cyan-500/30 rounded-3xl p-5 sm:p-7 shadow-2xl mb-8"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+        {/* Flat Open Lookup Form */}
+        <form onSubmit={handleLookup} className="pb-8 border-b border-white/10 mb-8 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs text-slate-400 mb-1.5 font-medium">
-                Order Reference *
+              <label
+                htmlFor="track-order-ref"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Order reference
               </label>
               <input
+                id="track-order-ref"
                 type="text"
                 required
                 placeholder="AUG-123456"
                 value={orderRef}
                 onChange={(e) => setOrderRef(e.target.value.toUpperCase())}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-white text-sm font-mono focus:outline-none focus:border-cyan-400"
+                className="w-full min-h-[42px] bg-white/[0.045] border border-white/15 rounded-lg px-3.5 py-2 text-white text-sm font-mono placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:bg-white/[0.07] transition-colors"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1.5 font-medium">
-                Checkout Email Address *
+              <label
+                htmlFor="track-email"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Checkout email address
               </label>
               <input
+                id="track-email"
                 type="email"
                 required
-                placeholder="alex@example.com"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-cyan-400"
+                className="w-full min-h-[42px] bg-white/[0.045] border border-white/15 rounded-lg px-3.5 py-2 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:border-sky-400 focus:bg-white/[0.07] transition-colors"
               />
             </div>
           </div>
 
           {errorMsg && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
+            <div className="py-2.5 px-3.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-300" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
             <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
-              <ShieldCheck className="w-4 h-4 text-cyan-400" />
-              Verified against Order Reference and Email to protect customer privacy.
+              <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
+              Verified against both order reference and email for privacy.
             </span>
             <button
               type="submit"
               disabled={loading}
-              className="px-7 py-3 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold text-sm rounded-xl shadow-lg shadow-cyan-600/25 flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50"
+              className="min-h-[42px] px-6 py-2 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 shrink-0"
             >
               {loading ? (
                 <>
@@ -211,51 +210,50 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
               ) : (
                 <>
                   <Search className="w-4 h-4" />
-                  <span>Check Order Status</span>
+                  <span>Check order status</span>
                 </>
               )}
             </button>
           </div>
         </form>
 
-        {/* Order Result */}
+        {/* Flat Order Result */}
         {trackedOrder && (
-          <div className="bg-slate-900 border border-cyan-500/35 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+          <div className="space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div>
-                <span className="text-[11px] font-mono font-bold text-cyan-400 uppercase tracking-wider block mb-1">
-                  Verified Order
-                </span>
-                <h2 className="text-2xl font-black text-white font-mono">
+                <p className="text-xs font-medium text-sky-300 mb-1">Verified order</p>
+                <h2 className="text-2xl sm:text-3xl font-bold text-white font-mono tabular-nums">
                   {trackedOrder.orderRef}
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
                   Placed {new Date(trackedOrder.createdAt).toLocaleString()}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
                 <span
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase tracking-wide border ${
+                  className={
                     trackedOrder.paymentStatus === 'paid'
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                  }`}
+                      ? 'text-emerald-300 font-medium'
+                      : 'text-amber-300 font-medium'
+                  }
                 >
                   Payment:{' '}
                   {trackedOrder.paymentStatus === 'paid'
                     ? trackedOrder.paymentMode === 'test'
-                      ? 'Confirmed (Test Mode)'
+                      ? 'Confirmed (Test mode)'
                       : 'Confirmed'
                     : 'Pending'}
                 </span>
-                <span className="px-3.5 py-1.5 rounded-xl text-xs font-bold uppercase tracking-wide bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-                  Status: {trackedOrder.status.replace('_', ' ')}
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-slate-200 font-medium capitalize">
+                  {trackedOrder.status.replace('_', ' ')}
                 </span>
                 <button
                   type="button"
                   onClick={() => performLookup(orderRef, email)}
                   disabled={loading}
-                  className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 hover:border-cyan-500/40 text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center gap-1.5"
+                  className="ml-1 inline-flex items-center gap-1.5 text-sky-300 hover:text-sky-200 font-medium transition-colors disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                   <span>Refresh</span>
@@ -263,98 +261,96 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
               </div>
             </div>
 
-            {/* 5-Stage Real Progress Stepper */}
+            {/* Clean Progress Timeline */}
             <div>
-              <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">
-                Fulfillment Timeline
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
+              <h3 className="text-sm font-medium text-slate-300 mb-5">Fulfillment timeline</h3>
+              <ol className="grid grid-cols-1 sm:grid-cols-5 gap-4 sm:gap-2">
                 {ORDER_STAGES.map((stage, idx) => {
                   const completed = idx <= activeStage;
                   return (
-                    <div
-                      key={stage.key}
-                      className={`p-3.5 rounded-2xl border transition-colors ${
-                        completed
-                          ? 'bg-cyan-500/10 border-cyan-500/40 text-white'
-                          : 'bg-slate-950/80 border-slate-800 text-slate-500'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 mb-1.5">
-                        {completed ? (
-                          <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
-                        ) : (
-                          <Clock className="w-4 h-4 text-slate-600 shrink-0" />
-                        )}
-                        <span className="text-[11px] font-mono font-bold">
-                          0{idx + 1}
+                    <li key={stage.key} className="flex sm:flex-col items-center sm:items-start gap-3 sm:gap-2">
+                      <div className="flex items-center gap-2 sm:w-full">
+                        <span
+                          className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 transition-colors ${
+                            completed
+                              ? 'bg-sky-500 text-white'
+                              : 'bg-white/[0.08] text-slate-400'
+                          }`}
+                        >
+                          {completed ? <Check className="w-3.5 h-3.5" /> : idx + 1}
                         </span>
+                        {idx < ORDER_STAGES.length - 1 && (
+                          <span
+                            aria-hidden="true"
+                            className={`hidden sm:block h-[2px] flex-1 rounded-full ${
+                              idx < activeStage ? 'bg-sky-500' : 'bg-white/10'
+                            }`}
+                          />
+                        )}
                       </div>
-                      <p className="text-xs font-bold leading-snug">{stage.label}</p>
-                    </div>
+                      <span
+                        className={`text-xs font-medium leading-snug ${
+                          completed ? 'text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        {stage.label}
+                      </span>
+                    </li>
                   );
                 })}
-              </div>
+              </ol>
             </div>
 
-            {/* Live Order & Fulfilment Status Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
-                  Processing Status
-                </span>
-                <span className="text-white font-bold mt-1 block">
+            {/* Hairline Status Strip */}
+            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-y-4 gap-x-6 py-5 border-y border-white/10 text-sm">
+              <div>
+                <dt className="text-xs text-slate-400 mb-1">Processing</dt>
+                <dd className="text-white font-medium">
                   {trackedOrder.processingStatus || trackedOrder.status}
-                </span>
+                </dd>
               </div>
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
-                  Fulfillment Status
-                </span>
-                <span className="text-cyan-300 font-bold mt-1 block">
+              <div>
+                <dt className="text-xs text-slate-400 mb-1">Fulfillment</dt>
+                <dd className="text-sky-300 font-medium">
                   {trackedOrder.fulfilmentStatus || 'Processing'}
-                </span>
+                </dd>
               </div>
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
-                  Shipping Status
-                </span>
-                <span className="text-white font-bold mt-1 block">
-                  {trackedOrder.shippingStatus || (trackedOrder.trackingNumber ? 'Shipped' : 'Not Shipped Yet')}
-                </span>
+              <div>
+                <dt className="text-xs text-slate-400 mb-1">Shipping</dt>
+                <dd className="text-white font-medium">
+                  {trackedOrder.shippingStatus ||
+                    (trackedOrder.trackingNumber ? 'Shipped' : 'Not shipped yet')}
+                </dd>
               </div>
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
-                  Delivery Status
-                </span>
-                <span
-                  className={`font-bold mt-1 block ${
-                    trackedOrder.status === 'delivered' ? 'text-emerald-400' : 'text-slate-200'
+              <div>
+                <dt className="text-xs text-slate-400 mb-1">Delivery</dt>
+                <dd
+                  className={`font-medium ${
+                    trackedOrder.status === 'delivered' ? 'text-emerald-300' : 'text-slate-100'
                   }`}
                 >
-                  {trackedOrder.deliveryStatus || (trackedOrder.status === 'delivered' ? 'Delivered' : 'Pending')}
-                </span>
+                  {trackedOrder.deliveryStatus ||
+                    (trackedOrder.status === 'delivered' ? 'Delivered' : 'Pending')}
+                </dd>
               </div>
-            </div>
+            </dl>
 
-            {/* Carrier Logistics & Real Tracking Panel */}
-            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            {/* Carrier Tracking Details */}
+            <div className="pb-6 border-b border-white/10">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                 <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
-                    <Truck className="w-5 h-5" />
-                  </div>
+                  <Truck className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Carrier & Tracking</p>
+                    <p className="text-xs text-slate-400 mb-0.5">Carrier &amp; tracking</p>
                     {trackedOrder.trackingNumber ? (
                       <>
-                        <p className="text-sm font-bold text-white mt-0.5">
+                        <p className="text-sm font-semibold text-white">
                           {trackedOrder.carrierName || 'Express Courier'} ·{' '}
-                          <span className="font-mono text-cyan-400">
+                          <span className="font-mono text-sky-300">
                             {trackedOrder.trackingNumber}
                           </span>
                         </p>
-                        <p className="text-xs text-slate-400 mt-1">
+                        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                           {trackedOrder.status === 'delivered'
                             ? 'Carrier has confirmed delivery of your shipment.'
                             : 'Shipment confirmed by carrier. Use the link to view full transit details.'}
@@ -362,20 +358,20 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
                       </>
                     ) : trackedOrder.paymentStatus !== 'paid' ? (
                       <>
-                        <p className="text-sm font-bold text-white mt-0.5">
+                        <p className="text-sm font-semibold text-white">
                           {trackedOrder.carrierName || 'Standard Shipping'}
                         </p>
-                        <p className="text-xs text-slate-400 mt-1">
+                        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                           Order received and awaiting payment confirmation. Dispatch begins once payment is confirmed.
                         </p>
                       </>
                     ) : (
                       <>
-                        <p className="text-sm font-bold text-white mt-0.5">
+                        <p className="text-sm font-semibold text-white">
                           {trackedOrder.carrierName || 'Standard Shipping'}
                         </p>
-                        <p className="text-xs text-slate-400 mt-1">
-                          Your order is currently processing for shipment. Tracking information is not yet available and will appear here as soon as the carrier dispatches your package.
+                        <p className="text-xs text-slate-400 mt-1 leading-relaxed max-w-xl">
+                          Your order is currently processing for shipment. Tracking information will appear here as soon as the carrier dispatches your package.
                         </p>
                       </>
                     )}
@@ -385,73 +381,65 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
                 {trackedOrder.trackingNumber &&
                   trackedOrder.trackingUrl &&
                   /^https:\/\//i.test(trackedOrder.trackingUrl) && (
-                  <a
-                    href={trackedOrder.trackingUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors shrink-0"
-                  >
-                    <span>Track Package</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
+                    <a
+                      href={trackedOrder.trackingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors shrink-0"
+                    >
+                      <span>Track package</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
               </div>
 
               {trackedOrder.trackingEvents.length > 0 && (
-                <div className="mt-5 pt-5 border-t border-slate-800 space-y-3">
-                  <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                    Verified Carrier Scans
-                  </p>
+                <div className="mt-6 pt-5 border-t border-white/10 space-y-3">
+                  <p className="text-xs font-medium text-slate-300">Carrier scans</p>
                   {trackedOrder.trackingEvents.map((ev, i) => (
                     <div key={i} className="flex items-start justify-between gap-4 text-xs">
                       <div>
-                        <span className="text-cyan-400 font-semibold">{ev.status}</span>
+                        <span className="text-sky-300 font-medium">{ev.status}</span>
                         {ev.desc && <p className="text-slate-300 mt-0.5">{ev.desc}</p>}
                       </div>
-                      <span className="text-slate-500 font-mono shrink-0">{ev.time}</span>
+                      <span className="text-slate-400 font-mono shrink-0 tabular-nums">{ev.time}</span>
                     </div>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Order Summary */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">
-                <div className="flex items-center gap-2 text-cyan-400 font-bold uppercase tracking-wider mb-1">
-                  <Package className="w-4 h-4" />
-                  <span>Item Summary</span>
-                </div>
+            {/* Flat Two-Column Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 text-sm">
+              <div className="space-y-1.5">
+                <h3 className="text-xs font-medium text-slate-400 mb-2">Item summary</h3>
                 <p className="text-white font-semibold">{trackedOrder.productName}</p>
-                <p className="text-slate-400">
-                  Option: <span className="text-slate-200">{trackedOrder.variantName}</span> · Qty:{' '}
-                  <span className="text-slate-200 font-mono">{trackedOrder.quantity}</span>
+                <p className="text-slate-300 text-xs">
+                  {trackedOrder.variantName} · Qty{' '}
+                  <span className="tabular-nums">{trackedOrder.quantity}</span>
                 </p>
-                <p className="text-slate-400">
+                <p className="text-slate-300 text-xs">
                   Total:{' '}
-                  <span className="text-white font-bold font-mono">
+                  <span className="text-white font-semibold tabular-nums">
                     {formatMoney(trackedOrder.totalAmount, pricing, trackedOrder.currency)}
                   </span>{' '}
                   ({trackedOrder.currency})
                 </p>
                 {trackedOrder.paymentReference && (
-                  <p className="text-slate-400">
-                    Payment Ref:{' '}
+                  <p className="text-slate-400 text-xs">
+                    Payment ref:{' '}
                     <span className="text-emerald-300 font-mono">{trackedOrder.paymentReference}</span>
                   </p>
                 )}
               </div>
 
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">
-                <div className="flex items-center gap-2 text-cyan-400 font-bold uppercase tracking-wider mb-1">
-                  <MapPin className="w-4 h-4" />
-                  <span>Destination</span>
-                </div>
+              <div className="space-y-1.5">
+                <h3 className="text-xs font-medium text-slate-400 mb-2">Destination</h3>
                 <p className="text-white font-semibold">
                   {trackedOrder.destination.city}, {trackedOrder.destination.country}
                 </p>
-                <p className="text-slate-400">
-                  Last Updated: {new Date(trackedOrder.updatedAt).toLocaleString()}
+                <p className="text-slate-400 text-xs">
+                  Last updated {new Date(trackedOrder.updatedAt).toLocaleString()}
                 </p>
               </div>
             </div>

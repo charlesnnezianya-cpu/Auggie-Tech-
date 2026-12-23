@@ -146,7 +146,7 @@ export default function App() {
       <ErrorBoundary>
         <Suspense
           fallback={
-            <div className="min-h-screen bg-[#020617] text-slate-300 flex items-center justify-center text-sm">
+            <div className="min-h-screen bg-[#0b1424] text-slate-300 flex items-center justify-center text-sm">
               Loading...
             </div>
           }
@@ -170,7 +170,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen flex flex-col bg-slate-950 text-white font-sans overflow-x-clip w-full max-w-full">
+      <div className="min-h-screen flex flex-col bg-[#0b1424] text-slate-100 font-sans overflow-x-clip w-full max-w-full">
         <Navbar
           currentPage={currentPage}
           onNavigate={(page) => {
@@ -182,20 +182,20 @@ export default function App() {
         {paymentBanner && (
           <div className="fixed top-20 inset-x-4 z-40 max-w-xl mx-auto">
             <div
-              className={`px-4 py-3 rounded-2xl border shadow-2xl text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md ${
+              className={`px-4 py-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md shadow-lg ${
                 paymentBanner.type === 'success'
-                  ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'
-                  : 'bg-rose-950/90 border-rose-500/40 text-rose-200'
+                  ? 'bg-[#0c2726]/95 border-emerald-400/35 text-emerald-100'
+                  : 'bg-[#2a121b]/95 border-rose-400/35 text-rose-100'
               }`}
             >
-              <span className="flex-1 min-w-[200px]">{paymentBanner.text}</span>
+              <span className="flex-1 min-w-[200px] leading-relaxed">{paymentBanner.text}</span>
               <div className="flex items-center gap-2 shrink-0">
                 {paymentBanner.retryRef && (
                   <button
                     type="button"
                     disabled={Boolean(paymentBanner.retrying)}
                     onClick={() => verifyRedirectPaymentRef(paymentBanner.retryRef!)}
-                    className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors disabled:opacity-50"
                   >
                     {paymentBanner.retrying ? 'Verifying...' : 'Retry Verification'}
                   </button>
@@ -203,7 +203,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setPaymentBanner(null)}
-                  className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-[11px] font-bold"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium transition-colors"
                 >
                   Dismiss
                 </button>
@@ -214,12 +214,12 @@ export default function App() {
 
         {storeSyncError && !paymentBanner && (
           <div className="fixed bottom-4 right-4 z-40 max-w-sm">
-            <div className="px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-amber-500/40 text-amber-200 text-xs shadow-2xl flex items-center gap-3 backdrop-blur-md">
+            <div className="px-4 py-2.5 rounded-xl bg-[#111d33]/95 border border-amber-400/30 text-amber-100 text-xs shadow-lg flex items-center gap-3 backdrop-blur-md">
               <span>Live catalog sync unavailable.</span>
               <button
                 type="button"
                 onClick={refreshPublicStorefront}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-bold shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 font-semibold transition-colors shrink-0"
               >
                 Retry
               </button>

@@ -23,21 +23,22 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
 
   return (
     <>
-      <footer className="bg-[#020617] border-t border-slate-900 text-slate-400">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <footer className="bg-[#0b1424] border-t border-white/10 text-slate-400">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="text-white font-black tracking-widest text-xs sm:text-sm">
-                  AUGGIE TECH
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span className="text-white font-bold tracking-[0.05em] text-sm">
+                  Auggie Tech
                 </span>
-                <span className="text-[10px] text-cyan-400 font-mono font-semibold uppercase tracking-wider">
-                  FD-308 Wireless Charging Station
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="text-xs text-slate-300">
+                  Laser Battle &amp; Projection Toy Set
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-xs text-slate-400">
                 Verified checkout powered by Paystack
-                {storeInfo?.paystackTestMode ? ' (Test Mode)' : ''} · Live order tracking included
+                {storeInfo?.paystackTestMode ? ' (Test mode)' : ''} · Live order tracking included
               </p>
             </div>
 
@@ -48,7 +49,7 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
               <button
                 type="button"
                 onClick={onNavigateTrackOrder}
-                className="text-cyan-400 hover:text-cyan-300 transition-colors inline-flex items-center gap-1"
+                className="text-sky-300 hover:text-sky-200 transition-colors inline-flex items-center gap-1"
               >
                 <PackageSearch className="w-3.5 h-3.5" />
                 <span>Track Order</span>
@@ -58,35 +59,35 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
                 onClick={() => setActiveTopic('support')}
                 className="hover:text-white transition-colors"
               >
-                Customer Support
+                Support
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTopic('shipping')}
                 className="hover:text-white transition-colors"
               >
-                Shipping Policy
+                Shipping
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTopic('refunds')}
                 className="hover:text-white transition-colors"
               >
-                Refund &amp; Return Policy
+                Returns
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTopic('privacy')}
                 className="hover:text-white transition-colors"
               >
-                Privacy Policy
+                Privacy
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTopic('terms')}
                 className="hover:text-white transition-colors"
               >
-                Terms &amp; Conditions
+                Terms
               </button>
             </nav>
           </div>
@@ -95,26 +96,26 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
 
       {activeTopic && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#050b16]/80 backdrop-blur-sm"
           onClick={() => setActiveTopic(null)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="store-policy-modal-title"
-            className="bg-slate-900 border border-cyan-500/35 rounded-3xl max-w-lg w-full p-6 sm:p-7 text-white shadow-2xl space-y-4"
+            className="bg-[#0e192d] border border-white/12 rounded-2xl max-w-lg w-full p-6 text-slate-100 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
               <div className="flex items-center gap-2.5">
-                {activeTopic === 'support' && <Mail className="w-5 h-5 text-cyan-400" />}
-                {activeTopic === 'shipping' && <Truck className="w-5 h-5 text-cyan-400" />}
-                {activeTopic === 'refunds' && <RotateCcw className="w-5 h-5 text-cyan-400" />}
-                {activeTopic === 'privacy' && <ShieldCheck className="w-5 h-5 text-cyan-400" />}
-                {activeTopic === 'terms' && <FileText className="w-5 h-5 text-cyan-400" />}
-                <h2 id="store-policy-modal-title" className="text-lg font-black text-white">
+                {activeTopic === 'support' && <Mail className="w-5 h-5 text-sky-400" />}
+                {activeTopic === 'shipping' && <Truck className="w-5 h-5 text-sky-400" />}
+                {activeTopic === 'refunds' && <RotateCcw className="w-5 h-5 text-sky-400" />}
+                {activeTopic === 'privacy' && <ShieldCheck className="w-5 h-5 text-sky-400" />}
+                {activeTopic === 'terms' && <FileText className="w-5 h-5 text-sky-400" />}
+                <h2 id="store-policy-modal-title" className="text-lg font-bold text-white">
                   {activeTopic === 'support' && 'Customer Support'}
-                  {activeTopic === 'shipping' && 'Shipping & Delivery Information'}
+                  {activeTopic === 'shipping' && 'Shipping & Delivery'}
                   {activeTopic === 'refunds' && 'Refund & Return Policy'}
                   {activeTopic === 'privacy' && 'Privacy Policy'}
                   {activeTopic === 'terms' && 'Terms & Conditions'}
@@ -124,7 +125,7 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
                 type="button"
                 onClick={() => setActiveTopic(null)}
                 aria-label="Close policy dialog"
-                className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 hover:text-white"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -229,7 +230,7 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
                     setActiveTopic(null);
                     onNavigateTrackOrder();
                   }}
-                  className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors"
                 >
                   <PackageSearch className="w-3.5 h-3.5" />
                   <span>Open Track Order</span>
@@ -238,7 +239,7 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTopic(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs"
+                className="px-4 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-white font-medium text-xs transition-colors"
               >
                 Close
               </button>

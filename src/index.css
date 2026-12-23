@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --auggie-bg: #0b1424;
+  --auggie-surface: #111d33;
+  --auggie-surface-soft: rgba(255, 255, 255, 0.045);
+  --auggie-border: rgba(148, 163, 184, 0.16);
+  --auggie-accent: #38bdf8;
+}
+
 html,
 body {
   overflow-x: clip;
@@ -7,11 +21,16 @@ body {
 }
 
 body {
-  -webkit-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
-  user-select: none;
-  background-color: #020617;
+  font-family: var(--font-sans);
+  background-color: var(--auggie-bg);
+  color: #f1f5f9;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
 }
 
 input, textarea, select {
@@ -21,7 +40,12 @@ input, textarea, select {
   user-select: text;
 }
 
-/* Cinematic GPU-composited full-bleed camera movements for FD-308 hero */
+::selection {
+  background-color: rgba(56, 189, 248, 0.28);
+  color: #f8fafc;
+}
+
+/* Cinematic GPU-composited full-bleed camera movements for hero sequence */
 @keyframes fd308DollyIn {
   0% {
     transform: scale(1.04) translate3d(0, 0, 0);
@@ -136,7 +160,7 @@ input, textarea, select {
   animation: fd308PullBack 7s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
 }
 
-/* Portrait mobile & tablet adaptation: keep the full 3-in-1 station visible and softly blended edge-to-edge into the dark blue canvas */
+/* Portrait mobile & tablet adaptation: keep the full product visible and softly blended edge-to-edge into the dark blue canvas */
 @media (max-width: 1023px) and (orientation: portrait) {
   .fd308-hero-stage {
     padding-top: 4.5rem;

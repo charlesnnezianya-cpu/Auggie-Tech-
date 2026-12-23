@@ -11,69 +11,66 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNavigate,
 }) => {
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 w-full max-w-full bg-slate-950/75 backdrop-blur-sm border-b border-cyan-500/20 py-2.5 sm:py-4 transition-all">
-      <div className="max-w-7xl mx-auto px-2 min-[375px]:px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1 min-[375px]:gap-2 sm:gap-4 w-full min-w-0">
-        {/* Brand */}
+    <header className="fixed top-0 left-0 right-0 z-50 w-full max-w-full bg-[#0b1424]/82 backdrop-blur-md border-b border-white/10 transition-colors">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8 w-full min-w-0">
+        {/* Zone 1: Brand wordmark */}
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="flex items-center gap-1 min-[375px]:gap-1.5 sm:gap-3 text-left group focus:outline-none shrink-0"
+          className="flex items-center gap-2.5 text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-md shrink-0 whitespace-nowrap"
         >
-          <div className="w-5 h-5 min-[375px]:w-7 min-[375px]:h-7 sm:w-10 sm:h-10 rounded-md min-[375px]:rounded-lg sm:rounded-xl bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-500 p-0.5 shadow-lg shadow-cyan-500/30 shrink-0">
-            <div className="w-full h-full bg-slate-950 rounded-[4px] min-[375px]:rounded-[6px] sm:rounded-[10px] flex items-center justify-center">
-              <span className="text-cyan-400 font-black text-[11px] min-[375px]:text-sm sm:text-lg tracking-tighter">A</span>
-            </div>
-          </div>
-          <div>
-            <span className="text-white font-black tracking-normal min-[375px]:tracking-wide sm:tracking-widest text-[9.5px] min-[375px]:text-[11px] sm:text-lg block leading-none whitespace-nowrap">
-              AUGGIE TECH
-            </span>
-            <span className="text-[5px] min-[375px]:text-[6px] sm:text-[10px] text-cyan-400 font-medium tracking-[0.01em] min-[375px]:tracking-[0.06em] sm:tracking-[0.2em] block mt-0.5 whitespace-nowrap">
-              SMARTER . SIMPLER . BETTER
-            </span>
-          </div>
+          <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shrink-0 text-white font-extrabold text-sm tracking-tight">
+            A
+          </span>
+          <span className="text-white font-bold tracking-[0.06em] text-sm sm:text-base whitespace-nowrap">
+            Auggie Tech
+          </span>
         </button>
 
-        {/* Public Storefront Navigation */}
-        <div className="flex items-center gap-1.5 min-[375px]:gap-2 sm:gap-6 shrink-0 min-w-0">
-          {currentPage === 'features' ? (
-            <button
-              type="button"
-              onClick={() => onNavigate('home')}
-              className="text-[9.5px] min-[375px]:text-[11px] sm:text-sm font-semibold text-cyan-400 hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0 py-1"
-            >
-              ← Home
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onNavigate('features')}
-              className="text-[9.5px] min-[375px]:text-[11px] sm:text-sm font-semibold text-slate-200 hover:text-cyan-400 transition-colors whitespace-nowrap shrink-0 py-1"
-            >
-              Features
-            </button>
-          )}
+        {/* Zone 2: Clean single-line navigation links */}
+        <nav
+          aria-label="Primary"
+          className="flex items-center gap-4 sm:gap-7 shrink-0 min-w-0"
+        >
+          <button
+            type="button"
+            onClick={() => onNavigate(currentPage === 'features' ? 'home' : 'features')}
+            className={`relative py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:text-sky-300 ${
+              currentPage === 'features'
+                ? 'text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {currentPage === 'features' ? 'Home' : 'Features'}
+            {currentPage === 'features' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-sky-400" />
+            )}
+          </button>
 
           <button
             type="button"
             onClick={() => onNavigate(currentPage === 'track' ? 'home' : 'track')}
-            className={`text-[9.5px] min-[375px]:text-[11px] sm:text-sm font-semibold transition-colors flex items-center gap-0.5 min-[375px]:gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 py-1 ${
+            className={`relative py-2 text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 focus:outline-none focus-visible:text-sky-300 ${
               currentPage === 'track'
-                ? 'text-cyan-400'
-                : 'text-slate-200 hover:text-cyan-400'
+                ? 'text-white'
+                : 'text-slate-300 hover:text-white'
             }`}
           >
-            <PackageSearch className="w-2.5 h-2.5 min-[375px]:w-3 min-[375px]:h-3 sm:w-4 sm:h-4 shrink-0" />
+            <PackageSearch className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-sky-400" />
             <span>Track Order</span>
+            {currentPage === 'track' && (
+              <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-sky-400" />
+            )}
           </button>
 
+          {/* Zone 3: Quiet currency indicator */}
           <span
             aria-label="Storefront currency USD"
-            className="bg-slate-900/90 border border-cyan-500/30 rounded-lg sm:rounded-xl px-2 py-1 min-[375px]:px-2.5 min-[375px]:py-1.5 sm:px-3 sm:py-1.5 text-[9.5px] min-[375px]:text-[10.5px] sm:text-xs font-bold text-cyan-300 shrink-0 whitespace-nowrap"
+            className="hidden min-[400px]:inline-flex items-center text-xs font-medium text-slate-300 pl-3 border-l border-white/12 whitespace-nowrap shrink-0 tabular-nums"
           >
-            USD ($)
+            USD
           </span>
-        </div>
+        </nav>
       </div>
     </header>
   );
