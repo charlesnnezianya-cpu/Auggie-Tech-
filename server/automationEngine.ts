@@ -153,6 +153,7 @@ export async function getAutomationStats() {
   let tasks: EmailTaskRecord[] = inMemoryEmailTasks;
   let logs: AutomationLogRecord[] = inMemoryAutomationLogs;
   let mailbox: DevMailboxRecord[] = inMemoryDevMailbox;
+  let storageSource: 'supabase' | 'local_fallback' = 'local_fallback';
 
   if (sb) {
     try {
@@ -161,15 +162,19 @@ export async function getAutomationStats() {
         sb.from('automation_logs').select('*').order('created_at', { ascending: false }).limit(200),
         sb.from('dev_mailbox').select('*').order('created_at', { ascending: false }).limit(200),
       ]);
-      if (tRes.data) tasks = tRes.data;
-      if (lRes.data) logs = lRes.data;
-      if (mRes.data) mailbox = mRes.data;
+      if (!tRes.error && tRes.data) tasks = tRes.data;
+      if (!lRes.error && lRes.data) logs = lRes.data;
+      if (!mRes.error && mRes.data) mailbox = mRes.data;
+      if (!tRes.error || !lRes.error || !mRes.error) {
+        storageSource = 'supabase';
+      }
     } catch (err) {
       console.warn('Failed fetching automation stats from Supabase, using memory cache:', err);
     }
   }
 
   const totalEvents = logs.length;
+  const retryScheduled = tasks.filter((t) => t.status === 'retry_scheduled').length;
   const totalQueued = tasks.filter((t) => t.status === 'pending' || t.status === 'retry_scheduled').length;
   const successfullyDelivered = tasks.filter((t) => t.status === 'sent').length;
   const simulatedTasks = tasks.filter((t) => t.status === 'simulated').length;
@@ -181,16 +186,18 @@ export async function getAutomationStats() {
   return {
     totalEvents,
     totalQueued,
+    retryScheduled,
     successfullyDelivered,
     simulatedTasks,
     pending,
     failed,
     simulatedCount,
+    storageSource,
     deliveryMode: smtpConfigured ? 'smtp' : 'simulated',
     smtpConfigured,
     smtpSummary: getSmtpConfigSummary(),
-    recentLogs: logs.slice(0, 30),
-    recentTasks: tasks.slice(0, 30),
+    recentLogs: logs.slice(0, 50),
+    recentTasks: tasks.slice(0, 50),
     recentMailbox: mailbox.slice(0, 30),
   };
 }
@@ -219,6 +226,9 @@ export interface EmailRenderData {
   amountPaid?: string | number;
   currency?: string;
   paymentStatus?: string;
+  orderStatus?: string;
+  estimatedDelivery?: string;
+  supportEmail?: string | null;
   paymentReference?: string;
   items?: EmailOrderItem[];
   carrierName?: string;
@@ -238,6 +248,27 @@ function isValidHttpsUrl(url: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function sanitizeSafeHref(url: unknown): string {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function mapTemplateToNotificationEvent(
+  templateId: EmailTemplateId
+): 'order_confirmed' | 'order_shipped' | 'order_delivered' | null {
+  if (templateId === 'order_confirmation' || templateId === 'payment_confirmation') {
+    return 'order_confirmed';
+  }
+  if (templateId === 'order_dispatch') return 'order_shipped';
+  if (templateId === 'order_delivery') return 'order_delivered';
+  return null;
 }
 
 function formatMoneyString(value: number | string | undefined | null, defaultCurrency: string): string {
@@ -289,11 +320,23 @@ export function renderEmailTemplate(
   const currency = escapeHtml(data.currency || 'USD');
   const status = escapeHtml(data.paymentStatus || 'Paid');
   const rawStatus = data.paymentStatus || 'Paid';
+  const orderStatusText = data.orderStatus || 'Confirmed';
+  const orderStatusEscaped = escapeHtml(orderStatusText);
+  const estimatedDeliveryText =
+    data.estimatedDelivery ||
+    '7–14 days, subject to delivery location and logistics.';
+  const supportEmailRaw =
+    typeof data.supportEmail === 'string' &&
+    /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(data.supportEmail.trim())
+      ? data.supportEmail.trim()
+      : null;
   const payRef = escapeHtml(data.paymentReference || 'N/A');
   const rawPayRef = data.paymentReference || 'N/A';
   const carrier = escapeHtml(data.carrierName || 'Express Courier');
   const trackingNum = escapeHtml(data.trackingNumber || 'Pending dispatch');
-  const trackingUrl = data.trackingUrl ? escapeHtml(data.trackingUrl) : '#';
+  const safeTrackingUrl = sanitizeSafeHref(data.trackingUrl);
+  const trackingUrl = safeTrackingUrl ? escapeHtml(safeTrackingUrl) : '';
+  const safeResetLink = sanitizeSafeHref(data.resetLink);
   const address = escapeHtml(data.address || 'Delivery Address');
   const rawAddress = data.address || 'Delivery Address';
   const city = escapeHtml(data.city || 'City');
@@ -307,7 +350,7 @@ export function renderEmailTemplate(
       ? data.items
       : [
           {
-            productName: data.productName || "Children's Laser Battle Gun & Projection Toy Set",
+            productName: data.productName || 'Auggie Tech Product',
             variantName: data.variantName || null,
             productImage: data.productImage || null,
             quantity: Number(data.quantity || 1),
@@ -329,7 +372,7 @@ export function renderEmailTemplate(
       data.currency || 'USD'
     );
     return {
-      productName: item.productName || "Children's Laser Battle Gun & Projection Toy Set",
+      productName: item.productName || 'Auggie Tech Product',
       variantName: item.variantName || null,
       productImage: hasValidImage ? String(item.productImage).trim() : null,
       hasValidImage,
@@ -504,6 +547,7 @@ export function renderEmailTemplate(
                   <li style="margin-bottom:6px;"><strong style="color:#ffffff;">Product:</strong> ${escapeHtml(summaryProductName)}</li>
                   <li style="margin-bottom:6px;"><strong style="color:#ffffff;">Quantity:</strong> ${totalQuantity}</li>
                   <li style="margin-bottom:6px;"><strong style="color:#ffffff;">Amount Paid:</strong> <span style="color:#34d399; font-weight:bold;">${escapeHtml(formattedAmountPaid)}</span></li>
+                  <li style="margin-bottom:6px;"><strong style="color:#ffffff;">Order Status:</strong> <span style="color:#38bdf8; font-weight:700; text-transform:uppercase; font-size:11px;">${orderStatusEscaped}</span></li>
                   <li><strong style="color:#ffffff;">Payment Status:</strong> <span style="display:inline-block; font-size:11px; font-weight:700; color:#34d399; background:rgba(52,211,153,0.12); border:1px solid rgba(52,211,153,0.3); padding:2px 8px; border-radius:4px; text-transform:uppercase;">${status}</span></li>
                 </ul>
               </div>
@@ -553,7 +597,11 @@ export function renderEmailTemplate(
               </div>
 
               <!-- SUPPORT & CLOSING -->
-              <p style="margin:24px 0 12px 0; font-size:14px; line-height:1.6; color:#cbd5e1;">If you have any questions or need assistance with your order, please contact our support team.</p>
+              <p style="margin:24px 0 12px 0; font-size:14px; line-height:1.6; color:#cbd5e1;">${
+                supportEmailRaw
+                  ? `If you have any questions or need assistance with your order, please contact our support team at <a href="mailto:${escapeHtml(supportEmailRaw)}" style="color:#38bdf8; text-decoration:none; font-weight:600;">${escapeHtml(supportEmailRaw)}</a>.`
+                  : 'If you have any questions or need assistance with your order, please contact our support team.'
+              }</p>
               <p style="margin:0 0 20px 0; font-size:14px; line-height:1.6; color:#cbd5e1;">Thank you once again for shopping with Auggie Tech. We look forward to serving you again!</p>
               <p style="margin:0; font-size:14px; line-height:1.6; color:#f8fafc;">
                 Warm regards,<br>
@@ -570,7 +618,7 @@ export function renderEmailTemplate(
                      <div style="background-color:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25); border-radius:10px; padding:16px; margin-bottom:20px;">
                        <p style="margin:0 0 6px 0; font-size:12px; color:#94a3b8; text-transform:uppercase;">Tracking Number</p>
                        <p style="margin:0 0 12px 0; font-size:16px; font-family:monospace; font-weight:bold; color:#38bdf8;">${trackingNum}</p>
-                       ${data.trackingUrl ? `<a href="${trackingUrl}" style="display:inline-block; background-color:#38bdf8; color:#0b1424; font-size:12px; font-weight:bold; text-decoration:none; padding:8px 16px; border-radius:6px;">Track Package Live</a>` : ''}
+                       ${trackingUrl ? `<a href="${trackingUrl}" style="display:inline-block; background-color:#38bdf8; color:#0b1424; font-size:12px; font-weight:bold; text-decoration:none; padding:8px 16px; border-radius:6px;">Track Package Live</a>` : ''}
                      </div>
                      <p style="margin:24px 0 0 0; font-size:13px; color:#94a3b8; line-height:1.5;">Need help? Reply to this message or track your order anytime using your order reference in our portal.</p>`
                   : ''
@@ -596,7 +644,7 @@ export function renderEmailTemplate(
                 templateId === 'password_recovery'
                   ? `<p style="margin:0 0 16px 0; font-size:15px; line-height:1.6; color:#f8fafc;">Hi <strong>${name}</strong>,</p>
                      <p style="margin:0 0 20px 0; font-size:14px; line-height:1.6; color:#cbd5e1;">We received a password reset request for your account. Click below to proceed securely:</p>
-                     <p style="margin:0 0 20px 0;"><a href="${data.resetLink || '#'}" style="display:inline-block; background-color:#38bdf8; color:#0b1424; font-size:13px; font-weight:bold; text-decoration:none; padding:10px 20px; border-radius:8px;">Reset Password</a></p>`
+                     ${safeResetLink ? `<p style="margin:0 0 20px 0;"><a href="${escapeHtml(safeResetLink)}" style="display:inline-block; background-color:#38bdf8; color:#0b1424; font-size:13px; font-weight:bold; text-decoration:none; padding:10px 20px; border-radius:8px;">Reset Password</a></p>` : ''}`
                   : ''
               }
             </td>
@@ -653,8 +701,10 @@ ORDER DETAILS:
 - Order Number: ${rawOrderNumber}
 - Product: ${summaryProductName}
 - Quantity: ${totalQuantity}
+- Order Status: ${orderStatusText}
 - Amount Paid: ${formattedAmountPaid}
 - Payment Status: ${rawStatus}
+- Estimated Delivery: ${estimatedDeliveryText}
 
 PURCHASED PRODUCTS:
 ${itemLinesText}
@@ -666,14 +716,14 @@ ORDER TOTALS & PAYMENT SUMMARY:
 - Payment Reference: ${rawPayRef}
 - Delivery Address: ${rawAddress}, ${rawCity}, ${rawCountry}
 
-If you have any questions or need assistance with your order, please contact our support team.
+${supportEmailRaw ? `If you have any questions or need assistance with your order, please contact our support team at ${supportEmailRaw}.` : 'If you have any questions or need assistance with your order, please contact our support team.'}
 
 Thank you once again for shopping with Auggie Tech. We look forward to serving you again!
 
 Warm regards,
 The Auggie Tech Team.`;
   } else {
-    text = `Auggie Tech Notification (${ref})\n\nHi ${rawCustomerName},\n\nOrder Ref: ${ref}\nStatus: ${rawStatus}\n\nThank you for choosing Auggie Tech!`;
+    text = `Auggie Tech Notification (${ref})\n\nHi ${rawCustomerName},\n\nOrder Ref: ${ref}\nOrder Status: ${orderStatusText}\nPayment Status: ${rawStatus}\n${supportEmailRaw ? `Customer Support: ${supportEmailRaw}\n` : ''}\nThank you for choosing Auggie Tech!`;
   }
 
   return { subject, html, text };
@@ -755,9 +805,9 @@ export async function queueEmailTask(
   inMemoryEmailTasks.unshift(task);
   await logAutomationEvent('email_task_queued', `Queued email task ${task.id} (${templateId}) for ${recipient}`, orderRef, 'success');
 
-  // Attempt immediate processing / dispatch
-  processEmailTaskRecord(task).catch((err) => {
-    console.error('Async task processing error:', err);
+  // Process immediately & await so serverless runtimes (e.g. Vercel) never cut off delivery or DB updates mid-flight
+  await processEmailTaskRecord(task).catch((err) => {
+    console.error('Task processing error:', err);
   });
 
   return task;
@@ -789,9 +839,16 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
         auth: { user, pass },
       });
 
+      const replyToRaw =
+        typeof task.payload?.supportEmail === 'string' &&
+        /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(task.payload.supportEmail.trim())
+          ? task.payload.supportEmail.trim()
+          : undefined;
+
       await transporter.sendMail({
         from,
         to: task.recipient,
+        replyTo: replyToRaw,
         subject: task.subject,
         text,
         html,
@@ -833,10 +890,11 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
       }
       inMemoryDevMailbox.unshift(mailboxItem);
 
-      if (task.order_ref) {
+      const mappedEvent = mapTemplateToNotificationEvent(task.template_id);
+      if (task.order_ref && mappedEvent) {
         await recordNotificationLog({
           order_ref: task.order_ref,
-          event_type: 'order_confirmed',
+          event_type: mappedEvent,
           recipient_email: task.recipient,
           provider: 'smtp',
           status: 'sent',
@@ -887,10 +945,11 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
       }
       inMemoryDevMailbox.unshift(mailboxItem);
 
-      if (task.order_ref) {
+      const mappedEvent = mapTemplateToNotificationEvent(task.template_id);
+      if (task.order_ref && mappedEvent) {
         await recordNotificationLog({
           order_ref: task.order_ref,
-          event_type: 'order_confirmed',
+          event_type: mappedEvent,
           recipient_email: task.recipient,
           provider: 'dev_mailbox_simulation',
           status: 'skipped_not_configured',
@@ -932,7 +991,13 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
   }
 }
 
-export async function retryEmailTaskById(taskId: string): Promise<boolean> {
+export async function retryEmailTaskByIdWithResult(taskId: string): Promise<{
+  found: boolean;
+  alreadySent: boolean;
+  success: boolean;
+  status?: EmailTaskStatus;
+  error?: string | null;
+}> {
   const sb = getSupabaseAdmin();
   let targetTask: EmailTaskRecord | undefined = inMemoryEmailTasks.find((t) => t.id === taskId);
 
@@ -943,7 +1008,25 @@ export async function retryEmailTaskById(taskId: string): Promise<boolean> {
     } catch {}
   }
 
-  if (!targetTask) return false;
+  if (!targetTask) {
+    return { found: false, alreadySent: false, success: false, error: 'Email task not found.' };
+  }
+
+  if (targetTask.status === 'sent') {
+    await logAutomationEvent(
+      'email_retry_blocked_already_sent',
+      `Skipped retry for task ${taskId}: email was already delivered.`,
+      targetTask.order_ref,
+      'warning'
+    );
+    return {
+      found: true,
+      alreadySent: true,
+      success: false,
+      status: 'sent',
+      error: 'This email task was already delivered and will not be resent.',
+    };
+  }
 
   targetTask.status = 'pending';
   targetTask.last_error = null;
@@ -959,5 +1042,17 @@ export async function retryEmailTaskById(taskId: string): Promise<boolean> {
   }
 
   await logAutomationEvent('email_task_retried', `Manually retried email task ${taskId}`, targetTask.order_ref, 'success');
-  return await processEmailTaskRecord(targetTask);
+  const ok = await processEmailTaskRecord(targetTask);
+  return {
+    found: true,
+    alreadySent: false,
+    success: ok,
+    status: targetTask.status,
+    error: targetTask.last_error,
+  };
+}
+
+export async function retryEmailTaskById(taskId: string): Promise<boolean> {
+  const res = await retryEmailTaskByIdWithResult(taskId);
+  return res.found && !res.alreadySent && res.success;
 }

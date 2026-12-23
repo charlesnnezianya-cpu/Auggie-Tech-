@@ -17,6 +17,7 @@ import { paystackClient } from '../server/paystackClient.js';
 import { cjClient } from '../server/cjClient.js';
 import {
   buildCustomerOrderEmailContent,
+  getEmailProviderStatus,
   sendOrderLifecycleEmail,
 } from '../server/emailService.js';
 import { createApiApp } from '../server/createApiApp.js';
@@ -921,4 +922,263 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     }
   }
 });
+
+test('End-to-end reliability fixes: Paystack live signing, SMTP_FROM parity, complete order email, safe URLs, charge.failed webhook & retry guards', async () => {
+  const { renderEmailTemplate, queueEmailTask, getAutomationStats, retryEmailTaskByIdWithResult } =
+    await import('../server/automationEngine.js');
+  const { listAdminNotifications, getOrderByRef } = await import('../server/store.js');
+
+  const keys = [
+    'PAYSTACK_MODE',
+    'PAYSTACK_PUBLIC_KEY',
+    'PAYSTACK_SECRET_KEY',
+    'PAYSTACK_LIVE_PUBLIC_KEY',
+    'PAYSTACK_LIVE_SECRET_KEY',
+    'SESSION_SECRET',
+    'SMTP_HOST',
+    'SMTP_PORT',
+    'SMTP_USER',
+    'SMTP_PASS',
+    'SMTP_FROM',
+    'EMAIL_FROM',
+    'RESEND_API_KEY',
+    'SUPPORT_EMAIL',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of keys) saved[k] = process.env[k];
+
+  try {
+    // 1. Metadata snapshot signing uses PAYSTACK_LIVE_SECRET_KEY cleanly (no random ephemeral fallback)
+    delete process.env.SESSION_SECRET;
+    delete process.env.PAYSTACK_SECRET_KEY;
+    delete process.env.PAYSTACK_PUBLIC_KEY;
+    process.env.PAYSTACK_MODE = 'live';
+    process.env.PAYSTACK_LIVE_PUBLIC_KEY = 'pk_live_unit_test_pub_123';
+    process.env.PAYSTACK_LIVE_SECRET_KEY = 'sk_live_unit_test_sec_123';
+
+    const payload = {
+      reference: 'AUGPAY-UNIT-LIVE',
+      amountKobo: 12581400,
+      currency: 'NGN',
+      idempotencyKey: 'idem-unit-live',
+      orderRefCandidate: 'AUG-999111',
+      snapshot: { order_ref: 'AUG-999111', total_amount: 125814 },
+    };
+    const sig = paystackClient.signMetadataSnapshot(payload);
+    assert.equal(paystackClient.verifyMetadataSnapshot(payload, sig), true);
+    assert.equal(
+      paystackClient.verifyMetadataSnapshot({ ...payload, amountKobo: 100 }, sig),
+      false
+    );
+
+    // 2. emailService recognizes SMTP_FROM consistently with automationEngine
+    delete process.env.RESEND_API_KEY;
+    delete process.env.EMAIL_FROM;
+    process.env.SMTP_HOST = 'smtp.example.org';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_USER = 'mailer@example.org';
+    process.env.SMTP_PASS = 'secret_unit_pass';
+    process.env.SMTP_FROM = 'Auggie Tech <orders@example.org>';
+    const smtpStatus = getEmailProviderStatus();
+    assert.equal(smtpStatus.configured, true);
+    assert.equal(smtpStatus.provider, 'smtp');
+    assert.equal(smtpStatus.fromAddress, 'Auggie Tech <orders@example.org>');
+
+    // 3. buildCustomerOrderEmailContent includes EVERY required order confirmation field
+    process.env.SUPPORT_EMAIL = 'support@auggietech.example';
+    const orderWithDiscount = makeTestOrder({
+      order_ref: 'AUG-COMPLETE-1',
+      customer_name: 'Chidi Okonkwo',
+      quantity: 2,
+      unit_price: 125814,
+      shipping_cost: 5000,
+      total_amount: 256628,
+      usd_display_price: 89,
+      original_usd_price: 133.86,
+      currency: 'NGN',
+      status: 'confirmed',
+      payment_status: 'paid',
+      payment_provider: 'paystack',
+      product_image: 'https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg',
+    });
+    const renderedConfirm = buildCustomerOrderEmailContent(orderWithDiscount, 'order_confirmed');
+    const htmlEscapedProduct = orderWithDiscount.product_name
+      .replace(/&/g, '&amp;')
+      .replace(/'/g, '&#39;');
+    assert.ok(renderedConfirm.html.includes(htmlEscapedProduct), 'HTML email missing escaped product name');
+    assert.ok(renderedConfirm.text.includes(orderWithDiscount.product_name), 'Text email missing product name');
+    assert.ok(
+      renderedConfirm.html.includes('https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg'),
+      'HTML email missing product image URL'
+    );
+    for (const needle of [
+      'Chidi Okonkwo',
+      'AUG-COMPLETE-1',
+      '125,814',
+      '251,628', // Individual product total / subtotal (2 x 125,814)
+      '5,000',   // Shipping
+      '256,628', // Final total paid
+      '89.72',   // Discount vs list price (2 x (133.86 - 89.00))
+      'CONFIRMED',
+      '7–14 days',
+      'support@auggietech.example',
+    ]) {
+      assert.ok(renderedConfirm.html.includes(needle), `HTML email missing expected field: ${needle}`);
+      assert.ok(renderedConfirm.text.includes(needle), `Text email missing expected field: ${needle}`);
+    }
+
+    // Missing image falls back gracefully (no broken <img> tag)
+    const noImgEmail = buildCustomerOrderEmailContent(
+      makeTestOrder({ product_image: null }),
+      'order_confirmed'
+    );
+    assert.ok(!noImgEmail.html.includes('<img src=""'));
+
+    // 4. automationEngine blocks unsafe javascript: links and renders order status + support email
+    const dispatchTpl = renderEmailTemplate('order_dispatch', {
+      customerName: 'Ada',
+      orderRef: 'AUG-SAFE-URL',
+      trackingNumber: 'TRK-123',
+      trackingUrl: 'javascript:alert(1)',
+      resetLink: 'javascript:alert(2)',
+      orderStatus: 'SHIPPED',
+      supportEmail: 'support@auggietech.example',
+    });
+    assert.ok(!dispatchTpl.html.toLowerCase().includes('javascript:'));
+    assert.ok(dispatchTpl.text.includes('SHIPPED'));
+
+    const resetTpl = renderEmailTemplate('password_recovery', {
+      customerName: 'Ada',
+      orderRef: 'AUG-SAFE-URL',
+      resetLink: 'javascript:evil()',
+    });
+    assert.ok(!resetTpl.html.toLowerCase().includes('javascript:'));
+
+    // 5. Simulated dispatch logs accurate event_type (order_shipped, NOT order_confirmed) & blocks duplicate confirmation
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    delete process.env.SMTP_FROM;
+    delete process.env.EMAIL_FROM;
+
+    const dispatchTask = await queueEmailTask('order_dispatch', 'ada@example.org', 'AUG-EVENT-MAP', {
+      customerName: 'Ada',
+      orderRef: 'AUG-EVENT-MAP',
+      trackingNumber: 'TRK-999',
+      orderStatus: 'SHIPPED',
+    });
+    assert.ok(dispatchTask);
+    assert.equal(dispatchTask!.status, 'simulated');
+    const { listNotificationsAdmin } = await import('../server/store.js');
+    const allNotifs = await listNotificationsAdmin();
+    const mappedNotif = allNotifs.find((n) => n.order_ref === 'AUG-EVENT-MAP');
+    assert.ok(mappedNotif, 'Expected notification ledger row for AUG-EVENT-MAP');
+    assert.equal(mappedNotif!.event_type, 'order_shipped');
+
+    const confTask1 = await queueEmailTask('payment_confirmation', 'ada@example.org', 'AUG-DUP-GUARD', {
+      customerName: 'Ada',
+      orderRef: 'AUG-DUP-GUARD',
+      productName: 'Laser Battle Set',
+      quantity: 1,
+      unitPrice: '125,814 NGN',
+      subtotal: '125,814 NGN',
+      shippingFee: 'Free',
+      amountPaid: '125,814 NGN',
+      currency: 'NGN',
+      orderStatus: 'CONFIRMED',
+      paymentStatus: 'Paid',
+      supportEmail: 'support@auggietech.example',
+    });
+    assert.ok(confTask1);
+    assert.equal(confTask1!.status, 'simulated');
+    // Duplicate confirmation task for same order must be blocked
+    const confTask2 = await queueEmailTask('payment_confirmation', 'ada@example.org', 'AUG-DUP-GUARD', {
+      customerName: 'Ada',
+      orderRef: 'AUG-DUP-GUARD',
+    });
+    assert.equal(confTask2, null);
+
+    const stats = await getAutomationStats();
+    assert.equal(stats.storageSource, 'local_fallback');
+    assert.equal(stats.deliveryMode, 'simulated');
+    assert.ok(stats.simulatedTasks >= 2);
+    assert.ok(typeof stats.retryScheduled === 'number');
+
+    // Retry endpoint protects against unauthenticated access and missing task IDs
+    const unauthRetry = await fetch(`${baseUrl}/api/admin/automation/tasks/does-not-exist/retry`, {
+      method: 'POST',
+    });
+    assert.equal(unauthRetry.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    });
+    const loginBody: any = await loginRes.json();
+    assert.equal(loginRes.status, 200);
+    assert.ok(loginBody.token);
+
+    const missingRetry = await fetch(`${baseUrl}/api/admin/automation/tasks/does-not-exist/retry`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${loginBody.token}` },
+    });
+    assert.equal(missingRetry.status, 404);
+
+    // Manually mark task as 'sent' and verify retry guard refuses to resend
+    confTask1!.status = 'sent';
+    const resendAttempt = await retryEmailTaskByIdWithResult(confTask1!.id);
+    assert.equal(resendAttempt.alreadySent, true);
+    assert.equal(resendAttempt.success, false);
+
+    // 6. Paystack charge.failed webhook creates admin notification & never creates an order
+    const failRef = `AUGPAY-FAIL-${Date.now()}`;
+    const webhookBody = JSON.stringify({
+      event: 'charge.failed',
+      data: {
+        reference: failRef,
+        amount: 12581400,
+        currency: 'NGN',
+        domain: 'live',
+        gateway_response: 'Insufficient Funds',
+        customer: { email: 'declined@example.org' },
+      },
+    });
+    const badSigRes = await fetch(`${baseUrl}/api/webhooks/paystack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-paystack-signature': 'deadbeef',
+      },
+      body: webhookBody,
+    });
+    assert.equal(badSigRes.status, 401);
+
+    const validSig = crypto
+      .createHmac('sha512', process.env.PAYSTACK_LIVE_SECRET_KEY!)
+      .update(webhookBody)
+      .digest('hex');
+    const goodSigRes = await fetch(`${baseUrl}/api/webhooks/paystack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-paystack-signature': validSig,
+      },
+      body: webhookBody,
+    });
+    assert.equal(goodSigRes.status, 200);
+    assert.equal(await getOrderByRef(failRef), null);
+    const alerts = await listAdminNotifications();
+    assert.ok(
+      alerts.some((a) => a.notification_key === `payment_failed:${failRef}`),
+      'charge.failed webhook must create an admin notification alert'
+    );
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+
 

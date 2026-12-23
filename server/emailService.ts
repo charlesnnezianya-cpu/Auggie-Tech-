@@ -158,35 +158,49 @@ export function getEmailProviderStatus(): {
     };
   }
 
-  if (process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) {
-    if (!fromAddress || !validSender || placeholderDomain) {
+  const smtpHost = cleanEmailEnv('SMTP_HOST');
+  const smtpUser = cleanEmailEnv('SMTP_USER');
+  const smtpPass = cleanEmailEnv('SMTP_PASS');
+  const smtpFromAddress = cleanEmailEnv('SMTP_FROM') || fromAddress;
+  const smtpSenderEmail = extractSenderEmail(smtpFromAddress);
+  const validSmtpSender = Boolean(smtpSenderEmail && isValidEmailAddress(smtpSenderEmail));
+  const smtpSenderDomain = validSmtpSender ? smtpSenderEmail.split('@')[1].toLowerCase() : null;
+  const smtpPlaceholderDomain = validSmtpSender && isPlaceholderDomain(smtpSenderEmail);
+  const smtpTestingMode = Boolean(smtpSenderEmail && isTestingSenderAddress(smtpSenderEmail));
+  const smtpFreeEmailDomain = /@(gmail\.com|yahoo\.com|hotmail\.com|outlook\.com|icloud\.com)\b/i.test(
+    smtpSenderEmail
+  );
+  const smtpVercelAppDomain = /\.vercel\.app$/i.test(smtpSenderEmail);
+
+  if (smtpHost && smtpUser && smtpPass) {
+    if (!smtpFromAddress || !validSmtpSender || smtpPlaceholderDomain) {
       return {
         configured: false,
         provider: 'smtp',
-        fromAddress,
-        senderDomain,
+        fromAddress: smtpFromAddress,
+        senderDomain: smtpSenderDomain,
         testingMode: false,
         readyForCustomers: false,
-        domainWarning: !fromAddress
-          ? 'EMAIL_FROM is not configured. Set EMAIL_FROM in your server environment variables.'
-          : 'EMAIL_FROM is invalid or placeholder. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
+        domainWarning: !smtpFromAddress
+          ? 'EMAIL_FROM (or SMTP_FROM) is not configured. Set it in your server environment variables.'
+          : 'EMAIL_FROM / SMTP_FROM is invalid or placeholder. Use a valid sender address or "Auggie Tech <orders@yourdomain.com>".',
       };
     }
-    const isResendSmtp = /resend\.com/i.test(process.env.SMTP_HOST);
-    const smtpTesting = isResendSmtp && testingMode;
+    const isResendSmtp = /resend\.com/i.test(smtpHost);
+    const smtpTesting = isResendSmtp && smtpTestingMode;
     const domainWarning = smtpTesting
       ? 'Resend testing sender (onboarding@resend.dev) active. Customer order/shipping emails are paused.'
-      : isResendSmtp && vercelAppDomain
+      : isResendSmtp && smtpVercelAppDomain
         ? 'EMAIL_FROM uses a vercel.app hostname, which cannot be verified in Resend. Use onboarding@resend.dev or a verified custom domain.'
-        : isResendSmtp && freeEmailDomain
+        : isResendSmtp && smtpFreeEmailDomain
           ? 'EMAIL_FROM uses a free webmail domain with Resend SMTP. Verify a custom domain in Resend to deliver emails to customers.'
           : null;
 
     return {
       configured: true,
       provider: 'smtp',
-      fromAddress,
-      senderDomain,
+      fromAddress: smtpFromAddress,
+      senderDomain: smtpSenderDomain,
       testingMode: smtpTesting,
       readyForCustomers: !smtpTesting && !domainWarning,
       domainWarning,
@@ -530,14 +544,15 @@ async function sendEmailRaw(params: {
   }
 
   try {
-    const port = Number(process.env.SMTP_PORT) || 587;
+    const port = Number(cleanEmailEnv('SMTP_PORT') || '587');
+    const safePort = Number.isFinite(port) && port > 0 ? port : 587;
     const transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST!.trim(),
-      port,
-      secure: port === 465,
+      host: cleanEmailEnv('SMTP_HOST'),
+      port: safePort,
+      secure: cleanEmailEnv('SMTP_SECURE').toLowerCase() === 'true' || safePort === 465,
       auth: {
-        user: process.env.SMTP_USER!.trim(),
-        pass: process.env.SMTP_PASS!.trim(),
+        user: cleanEmailEnv('SMTP_USER'),
+        pass: cleanEmailEnv('SMTP_PASS'),
       },
     });
 
@@ -619,10 +634,25 @@ export function buildCustomerOrderEmailContent(
 
   const shippingAmount = Number(order.shipping_cost || 0);
   const shippingDisplay =
-    shippingAmount > 0 ? `${formatMoney(shippingAmount, currency)} ${currency}` : 'Complimentary';
+    shippingAmount > 0 ? `${formatMoney(shippingAmount, currency)} ${currency}` : 'Free';
+
+  const lineTotalAmount = Number(order.unit_price || 0) * qty;
+  const lineTotalDisplay = `${formatMoney(lineTotalAmount, currency)} ${currency}`;
+  const subtotalDisplay = lineTotalDisplay;
+
+  const hasUsdDiscount =
+    typeof order.original_usd_price === 'number' &&
+    typeof order.usd_display_price === 'number' &&
+    order.original_usd_price > order.usd_display_price &&
+    order.usd_display_price > 0;
+  const usdDiscountDisplay = hasUsdDiscount
+    ? `-${formatMoney((order.original_usd_price! - order.usd_display_price!) * qty, 'USD')} USD`
+    : null;
 
   const totalPaidDisplay = `${formatMoney(order.total_amount, currency)} ${currency}`;
   const orderDateDisplay = formatOrderDate(order.paid_at || order.created_at);
+  const orderStatusDisplay = String(order.status || 'confirmed').toUpperCase();
+  const estimatedDeliveryText = '7–14 days, subject to delivery location and logistics';
   const paymentStatusDisplay =
     order.payment_status === 'paid'
       ? `Paid (${order.payment_provider === 'paystack' ? 'Verified via Paystack' : 'Verified'})`
@@ -765,6 +795,12 @@ export function buildCustomerOrderEmailContent(
                   productPriceDisplay
                 )}</div>
               </td>
+              <td align="right" valign="top" style="padding-left:10px;white-space:nowrap;">
+                <div style="font-size:10px;color:#64748b;text-transform:uppercase;">Item Total</div>
+                <div style="font-size:13px;font-weight:700;color:#34d399;font-family:'Courier New',monospace;margin-top:2px;">${escapeHtml(
+                  lineTotalDisplay
+                )}</div>
+              </td>
             </tr>
           </table>
         </td>
@@ -845,14 +881,34 @@ export function buildCustomerOrderEmailContent(
                         <td align="right" style="color:#e2e8f0;padding:3px 0;">${escapeHtml(orderDateDisplay)}</td>
                       </tr>
                       <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Order Status</td>
+                        <td align="right" style="color:#38bdf8;font-weight:700;padding:3px 0;">${escapeHtml(orderStatusDisplay)}</td>
+                      </tr>
+                      <tr>
                         <td style="color:#94a3b8;padding:3px 0;">Payment Status</td>
                         <td align="right" style="color:${
                           order.payment_status === 'paid' ? '#34d399' : '#fbbf24'
                         };font-weight:700;padding:3px 0;">${escapeHtml(paymentStatusDisplay)}</td>
                       </tr>
                       <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Subtotal</td>
+                        <td align="right" style="color:#e2e8f0;padding:3px 0;">${escapeHtml(subtotalDisplay)}</td>
+                      </tr>
+                      <tr>
                         <td style="color:#94a3b8;padding:3px 0;">Shipping</td>
                         <td align="right" style="color:#e2e8f0;padding:3px 0;">${escapeHtml(shippingDisplay)}</td>
+                      </tr>
+                      ${
+                        usdDiscountDisplay
+                          ? `<tr>
+                               <td style="color:#94a3b8;padding:3px 0;">Discount (vs List Price)</td>
+                               <td align="right" style="color:#f87171;font-weight:600;padding:3px 0;">${escapeHtml(usdDiscountDisplay)}</td>
+                             </tr>`
+                          : ''
+                      }
+                      <tr>
+                        <td style="color:#94a3b8;padding:3px 0;">Estimated Delivery</td>
+                        <td align="right" style="color:#cbd5e1;padding:3px 0;">${escapeHtml(estimatedDeliveryText)}</td>
                       </tr>
                       <tr>
                         <td style="color:#ffffff;font-weight:700;padding-top:10px;border-top:1px solid #1e293b;">Total Amount Paid</td>
@@ -902,7 +958,7 @@ export function buildCustomerOrderEmailContent(
           <tr>
             <td style="background:#020617;border-top:1px solid #1e293b;padding:18px 24px;text-align:center;">
               <p style="margin:0 0 6px 0;font-size:12px;line-height:1.6;color:#94a3b8;">${supportHtml}</p>
-              <p style="margin:0;font-size:11px;color:#475569;">&copy; ${new Date().getUTCFullYear()} Auggie Tech. Precision Magnetic Power.</p>
+              <p style="margin:0;font-size:11px;color:#475569;">&copy; ${new Date().getUTCFullYear()} Auggie Tech. Smarter, Simpler, Better.</p>
             </td>
           </tr>
         </table>
@@ -920,12 +976,17 @@ export function buildCustomerOrderEmailContent(
     `Customer: ${order.customer_name}`,
     `Order Number: ${order.order_ref}`,
     `Order Date: ${orderDateDisplay}`,
+    `Order Status: ${orderStatusDisplay}`,
     `Payment Status: ${paymentStatusDisplay}`,
     `Product: ${order.product_name} (${order.variant_name || 'Standard Edition'})`,
     `Quantity: ${qty}`,
-    `Product Price: ${productPriceDisplay}`,
+    `Unit Price: ${productPriceDisplay}`,
+    `Item Total: ${lineTotalDisplay}`,
+    `Subtotal: ${subtotalDisplay}`,
     `Shipping: ${shippingDisplay}`,
+    ...(usdDiscountDisplay ? [`Discount (vs List Price): ${usdDiscountDisplay}`] : []),
     `Total Amount Paid: ${totalPaidDisplay}`,
+    `Estimated Delivery: ${estimatedDeliveryText}`,
     `Delivery Address: ${formattedAddressText} (${order.phone})`,
   ];
   if ((eventType === 'order_shipped' || eventType === 'order_delivered') && (carrierRaw || rawTracking)) {

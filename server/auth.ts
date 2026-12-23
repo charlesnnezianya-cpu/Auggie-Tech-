@@ -19,7 +19,9 @@ function getSessionSecret(): string {
   const seedParts = [
     process.env.ADMIN_PASSWORD?.trim(),
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+    process.env.PAYSTACK_LIVE_SECRET_KEY?.trim(),
     process.env.PAYSTACK_SECRET_KEY?.trim(),
+    process.env.PAYSTACK_TEST_SECRET_KEY?.trim(),
     process.env.CJ_API_KEY?.trim(),
   ].filter(Boolean);
 

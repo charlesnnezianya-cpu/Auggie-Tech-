@@ -54,7 +54,8 @@ import {
 import {
   queueEmailTask,
   getAutomationStats,
-  retryEmailTaskById,
+  retryEmailTaskByIdWithResult,
+  logAutomationEvent,
   isSmpConfigured,
 } from './automationEngine.js';
 
@@ -1174,6 +1175,12 @@ async function executeFinalizeVerifiedPaystackOrder(
         gateway_response: 'Amount or currency mismatch',
         paid_at: null,
       });
+      await logAutomationEvent(
+        'payment_mismatch',
+        `Rejected Paystack payment ${cleanRef}: expected ${expectedAmountKobo} ${expectedCurrency}, got ${paidAmountKobo} ${paidCurrency || 'UNKNOWN'}.`,
+        draftRecord.order_ref,
+        'error'
+      );
       return {
         verified: false,
         paymentStatus: 'failed',
@@ -1219,11 +1226,28 @@ async function executeFinalizeVerifiedPaystackOrder(
     let orderToReturn = order;
     let emailConfirmationSent = false;
     if (!deduplicated) {
+      const txCurrencyCode = orderToReturn.currency || 'NGN';
       const displayTotal =
         typeof orderToReturn.usd_display_price === 'number' && orderToReturn.usd_display_price > 0
           ? `$${(orderToReturn.usd_display_price * orderToReturn.quantity).toFixed(2)}`
           : '$89.00';
-      const paidNgnFormatted = `₦${Number(orderToReturn.total_amount || 0).toLocaleString('en-US')}`;
+      const paidFormatted =
+        txCurrencyCode === 'NGN'
+          ? `₦${Number(orderToReturn.total_amount || 0).toLocaleString('en-US')}`
+          : `${Number(orderToReturn.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${txCurrencyCode}`;
+
+      await logAutomationEvent(
+        'payment_verified',
+        `Verified Paystack ${expectedMode.toUpperCase()} payment ${cleanRef} (${paidFormatted} ${txCurrencyCode}) for order ${orderToReturn.order_ref}.`,
+        orderToReturn.order_ref,
+        'success'
+      );
+      await logAutomationEvent(
+        'order_created',
+        `Order ${orderToReturn.order_ref} created for ${orderToReturn.customer_name} (${orderToReturn.quantity}x ${orderToReturn.variant_name || 'Standard'}).`,
+        orderToReturn.order_ref,
+        'success'
+      );
 
       await createAdminNotification({
         notificationKey: `new_paid_order:${orderToReturn.order_ref}`,
@@ -1231,12 +1255,14 @@ async function executeFinalizeVerifiedPaystackOrder(
         severity: 'success',
         orderRef: orderToReturn.order_ref,
         title: `New Paid Order: ${orderToReturn.order_ref}${expectedMode === 'test' ? ' (Test Mode)' : ''}`,
-        message: `${orderToReturn.customer_name} purchased ${orderToReturn.quantity}x ${orderToReturn.variant_name || 'Standard'} — ${paidNgnFormatted} NGN (displayed ${displayTotal} USD).`,
+        message: `${orderToReturn.customer_name} purchased ${orderToReturn.quantity}x ${orderToReturn.variant_name || 'Standard'} — ${paidFormatted} ${txCurrencyCode} (displayed ${displayTotal} USD).`,
         metadata: {
           orderRef: orderToReturn.order_ref,
           paymentReference: cleanRef,
           paymentMode: expectedMode,
-          totalNgn: orderToReturn.total_amount,
+          totalNgn: txCurrencyCode === 'NGN' ? orderToReturn.total_amount : undefined,
+          totalAmount: orderToReturn.total_amount,
+          currency: txCurrencyCode,
           displayUsd: orderToReturn.usd_display_price,
         },
       });
@@ -1248,7 +1274,7 @@ async function executeFinalizeVerifiedPaystackOrder(
         details: [
           { label: 'Order Reference', value: orderToReturn.order_ref },
           { label: 'Customer', value: `${orderToReturn.customer_name} (${orderToReturn.city}, ${orderToReturn.country})` },
-          { label: 'Amount Paid (Paystack)', value: `${paidNgnFormatted} NGN` },
+          { label: 'Amount Paid (Paystack)', value: `${paidFormatted} ${txCurrencyCode}` },
           { label: 'Displayed Storefront Price', value: `${displayTotal} USD` },
           { label: 'Paystack Ref', value: cleanRef },
           { label: 'Mode', value: expectedMode.toUpperCase() },
@@ -1261,47 +1287,65 @@ async function executeFinalizeVerifiedPaystackOrder(
       });
       emailConfirmationSent = Boolean(emailRes?.sent);
 
-      const formattedTotalPaid = `${paidNgnFormatted} NGN`;
-      const formattedUnitPrice = orderToReturn.unit_price
-        ? `${orderToReturn.unit_price.toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
-        : formattedTotalPaid;
-      const formattedSubtotal = orderToReturn.unit_price
-        ? `${(orderToReturn.unit_price * orderToReturn.quantity).toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
-        : formattedTotalPaid;
-      const formattedShipping =
-        orderToReturn.shipping_cost > 0
-          ? `${orderToReturn.shipping_cost.toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
-          : 'Free';
+      if (!emailConfirmationSent) {
+        const lineSubtotalAmount = Number(orderToReturn.unit_price || 0) * Math.max(1, Number(orderToReturn.quantity) || 1);
+        const formattedTotalPaid = `${Number(orderToReturn.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: txCurrencyCode === 'NGN' ? 0 : 2, maximumFractionDigits: 2 })} ${txCurrencyCode}`;
+        const formattedUnitPrice = `${Number(orderToReturn.unit_price || 0).toLocaleString('en-US', { minimumFractionDigits: txCurrencyCode === 'NGN' ? 0 : 2, maximumFractionDigits: 2 })} ${txCurrencyCode}`;
+        const formattedSubtotal = `${lineSubtotalAmount.toLocaleString('en-US', { minimumFractionDigits: txCurrencyCode === 'NGN' ? 0 : 2, maximumFractionDigits: 2 })} ${txCurrencyCode}`;
+        const formattedShipping =
+          orderToReturn.shipping_cost > 0
+            ? `${Number(orderToReturn.shipping_cost).toLocaleString('en-US', { minimumFractionDigits: txCurrencyCode === 'NGN' ? 0 : 2, maximumFractionDigits: 2 })} ${txCurrencyCode}`
+            : 'Free';
+        const hasUsdDiscount =
+          typeof orderToReturn.original_usd_price === 'number' &&
+          typeof orderToReturn.usd_display_price === 'number' &&
+          orderToReturn.original_usd_price > orderToReturn.usd_display_price &&
+          orderToReturn.usd_display_price > 0;
+        const formattedDiscount = hasUsdDiscount
+          ? `${((orderToReturn.original_usd_price! - orderToReturn.usd_display_price!) * Math.max(1, Number(orderToReturn.quantity) || 1)).toFixed(2)} USD`
+          : undefined;
 
-      await queueEmailTask('payment_confirmation', orderToReturn.email, orderToReturn.order_ref, {
-        customerName: orderToReturn.customer_name,
-        orderNumber: orderToReturn.order_ref,
-        orderRef: orderToReturn.order_ref,
-        productName: orderToReturn.product_name,
-        productImage: orderToReturn.product_image || null,
-        variantName: orderToReturn.variant_name || null,
-        quantity: orderToReturn.quantity,
-        unitPrice: formattedUnitPrice,
-        subtotal: formattedSubtotal,
-        shippingFee: formattedShipping,
-        amountPaid: formattedTotalPaid,
-        currency: orderToReturn.currency || 'NGN',
-        paymentStatus: 'Paid',
-        paymentReference: cleanRef,
-        address: orderToReturn.address,
-        city: orderToReturn.city,
-        country: orderToReturn.country,
-        items: [
-          {
-            productName: orderToReturn.product_name,
-            variantName: orderToReturn.variant_name || null,
-            productImage: orderToReturn.product_image || null,
-            quantity: orderToReturn.quantity,
-            unitPrice: formattedUnitPrice,
-            lineTotal: formattedTotalPaid,
-          },
-        ],
-      }).catch((err) => console.warn('[Automation Engine] Queue task warning:', err));
+        const queuedTask = await queueEmailTask('payment_confirmation', orderToReturn.email, orderToReturn.order_ref, {
+          customerName: orderToReturn.customer_name,
+          orderNumber: orderToReturn.order_ref,
+          orderRef: orderToReturn.order_ref,
+          productName: orderToReturn.product_name,
+          productImage: orderToReturn.product_image || null,
+          variantName: orderToReturn.variant_name || null,
+          quantity: orderToReturn.quantity,
+          unitPrice: formattedUnitPrice,
+          subtotal: formattedSubtotal,
+          shippingFee: formattedShipping,
+          discount: formattedDiscount,
+          amountPaid: formattedTotalPaid,
+          currency: txCurrencyCode,
+          orderStatus: String(orderToReturn.status || 'confirmed').toUpperCase(),
+          paymentStatus: 'Paid',
+          paymentReference: cleanRef,
+          estimatedDelivery: '7–14 days, subject to delivery location and logistics.',
+          supportEmail: getSupportEmail(),
+          address: orderToReturn.address,
+          city: orderToReturn.city,
+          country: orderToReturn.country,
+          items: [
+            {
+              productName: orderToReturn.product_name,
+              variantName: orderToReturn.variant_name || null,
+              productImage: orderToReturn.product_image || null,
+              quantity: orderToReturn.quantity,
+              unitPrice: formattedUnitPrice,
+              lineTotal: formattedSubtotal,
+            },
+          ],
+        }).catch((err) => {
+          console.warn('[Automation Engine] Queue task warning:', err);
+          return null;
+        });
+
+        if (queuedTask?.status === 'sent') {
+          emailConfirmationSent = true;
+        }
+      }
     }
 
     // Auto-dispatch verified Live Mode orders to CJdropshipping (keep Test Mode strictly blocked)
@@ -1371,6 +1415,13 @@ async function executeFinalizeVerifiedPaystackOrder(
     gateway_response: tx?.gateway_response || null,
     paid_at: null,
   });
+
+  await logAutomationEvent(
+    `payment_${mappedStatus}`,
+    `Paystack payment ${cleanRef} ended with status "${mappedStatus}" (${tx?.gateway_response || rawStatus || mappedStatus}). No order created.`,
+    draftRecord?.order_ref || null,
+    mappedStatus === 'failed' ? 'error' : 'warning'
+  );
 
   if (mappedStatus === 'failed') {
     await createAdminNotification({
@@ -1464,6 +1515,23 @@ export function createApiApp(): Express {
             gateway_response: eventPayload?.data?.gateway_response || eventName,
             paid_at: null,
           });
+          await logAutomationEvent(
+            `webhook_${eventName.replace(/\./g, '_')}`,
+            `Paystack webhook reported ${eventName} for ${ref} (${eventPayload?.data?.gateway_response || 'no detail'}). No order created.`,
+            session?.orderRefCandidate || null,
+            nextStatus === 'failed' ? 'error' : 'warning'
+          );
+          if (nextStatus === 'failed') {
+            await createAdminNotification({
+              notificationKey: `payment_failed:${ref}`,
+              eventType: 'webhook_error',
+              severity: 'error',
+              orderRef: session?.orderRefCandidate || null,
+              title: `Paystack Payment Failed (${ref})`,
+              message: `Webhook reported failed payment (${eventPayload?.data?.gateway_response || 'declined'}). No order was created.`,
+              metadata: { reference: ref, event: eventName, gatewayResponse: eventPayload?.data?.gateway_response || null },
+            });
+          }
         }
 
         return res.status(200).json({ received: true });
@@ -3183,8 +3251,28 @@ export function createApiApp(): Express {
   app.post('/api/admin/automation/tasks/:id/retry', requireAdmin, async (req: Request, res: Response) => {
     try {
       const taskId = String(req.params.id || '').trim();
-      const success = await retryEmailTaskById(taskId);
-      return res.json({ success, taskId });
+      if (!taskId) {
+        return res.status(400).json({ error: 'Task ID is required.' });
+      }
+      const result = await retryEmailTaskByIdWithResult(taskId);
+      if (!result.found) {
+        return res.status(404).json({ success: false, taskId, error: result.error || 'Email task not found.' });
+      }
+      if (result.alreadySent) {
+        return res.status(409).json({
+          success: false,
+          alreadySent: true,
+          taskId,
+          status: result.status,
+          error: result.error || 'Email task was already delivered.',
+        });
+      }
+      return res.json({
+        success: result.success,
+        taskId,
+        status: result.status,
+        error: result.error || null,
+      });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Failed retrying email task.' });
     }

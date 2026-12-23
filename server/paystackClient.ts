@@ -62,10 +62,13 @@ function getCleanEnv(name: string): string {
     .trim();
 }
 
-function getMetadataSigningSecret(): string {
+function getMetadataSigningSecret(activeSecretKey?: string): string {
   return (
     getCleanEnv('SESSION_SECRET') ||
+    activeSecretKey ||
+    getCleanEnv('PAYSTACK_LIVE_SECRET_KEY') ||
     getCleanEnv('PAYSTACK_SECRET_KEY') ||
+    getCleanEnv('PAYSTACK_TEST_SECRET_KEY') ||
     EPHEMERAL_META_SECRET
   );
 }
@@ -242,7 +245,7 @@ class PaystackClient {
   }): string {
     const canonical = JSON.stringify(payload);
     return crypto
-      .createHmac('sha256', getMetadataSigningSecret())
+      .createHmac('sha256', getMetadataSigningSecret(this.getSecretKey()))
       .update(canonical)
       .digest('hex');
   }

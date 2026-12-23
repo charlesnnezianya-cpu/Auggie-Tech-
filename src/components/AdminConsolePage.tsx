@@ -22,6 +22,7 @@ import {
   Receipt,
   Volume2,
   ExternalLink,
+  Activity,
 } from 'lucide-react';
 import { PublicPricingConfig } from '../types';
 import {
@@ -193,7 +194,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [authLoading, setAuthLoading] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'orders' | 'pricing' | 'product' | 'payments' | 'alerts'
+    'orders' | 'pricing' | 'product' | 'payments' | 'alerts' | 'automation'
   >('orders');
   const [orderFilter, setOrderFilter] = useState<
     'all' | 'paid' | 'awaiting_supplier' | 'processing' | 'shipped' | 'delivered' | 'issues'
@@ -233,6 +234,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   const [modalCourierInput, setModalCourierInput] = useState<string>('');
   const [modalTrackingInput, setModalTrackingInput] = useState<string>('');
   const [retryingEmailKey, setRetryingEmailKey] = useState<string | null>(null);
+  const [automationStats, setAutomationStats] = useState<any | null>(null);
+  const [loadingAutomation, setLoadingAutomation] = useState(false);
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
   const [runningCjVerify, setRunningCjVerify] = useState(false);
   const [cjVerifyReport, setCjVerifyReport] = useState<any | null>(null);
   const [browserAlertPerm, setBrowserAlertPerm] = useState<string>(
@@ -295,13 +299,72 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
     }
   }, []);
 
+  const loadAutomationStats = useCallback(async (token: string, silent = false) => {
+    if (!token) return;
+    if (!silent) setLoadingAutomation(true);
+    try {
+      const result = await safeFetchJson<any>('/api/admin/automation/stats', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (result.status === 401) {
+        setAdminToken('');
+        return;
+      }
+      if (result.ok && result.data) {
+        setAutomationStats(result.data);
+      }
+    } catch {
+      // silent
+    } finally {
+      if (!silent) setLoadingAutomation(false);
+    }
+  }, []);
+
+  const handleRetryAutomationTask = async (taskId: string) => {
+    if (!adminToken) return;
+    setRetryingTaskId(taskId);
+    setFeedbackMsg(null);
+    try {
+      const result = await safeFetchJson<any>(
+        `/api/admin/automation/tasks/${encodeURIComponent(taskId)}/retry`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }
+      );
+      if (result.status === 401) {
+        setAdminToken('');
+        return;
+      }
+      if (!result.ok) {
+        throw new Error(result.error || 'Failed retrying email task.');
+      }
+      setFeedbackMsg({
+        type: result.data?.success ? 'success' : 'error',
+        text:
+          result.data?.status === 'sent'
+            ? `Email task ${taskId} delivered via SMTP.`
+            : result.data?.status === 'simulated'
+              ? `Task ${taskId} saved in simulated dev mailbox (SMTP not configured — no real email delivered).`
+              : result.data?.error || `Task ${taskId} retry completed with status: ${result.data?.status || 'unknown'}.`,
+      });
+      await loadAutomationStats(adminToken, true);
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Unable to retry email task.' });
+    } finally {
+      setRetryingTaskId(null);
+    }
+  };
+
   useEffect(() => {
     if (!adminToken) {
       fetchAuthStatus();
     } else {
       loadDashboard(adminToken);
+      loadAutomationStats(adminToken, true);
     }
-  }, [adminToken, fetchAuthStatus, loadDashboard]);
+  }, [adminToken, fetchAuthStatus, loadDashboard, loadAutomationStats]);
 
   // Live polling for persistent admin alerts & new paid orders (every 12s)
   useEffect(() => {
@@ -1177,6 +1240,11 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                     icon: Bell,
                     badge: unreadAlertsCount,
                   },
+                  {
+                    id: 'automation',
+                    label: `Automation${automationStats?.failed > 0 ? ` (${automationStats.failed})` : ''}`,
+                    icon: Activity,
+                  },
                   { id: 'pricing', label: 'Pricing & Profit', icon: DollarSign },
                   { id: 'product', label: 'CJ Product & Stock', icon: Truck },
                 ].map((tab) => {
@@ -1207,11 +1275,14 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
               <button
                 type="button"
-                onClick={() => loadDashboard(adminToken)}
-                disabled={loadingDash}
+                onClick={() => {
+                  loadDashboard(adminToken);
+                  loadAutomationStats(adminToken, true);
+                }}
+                disabled={loadingDash || loadingAutomation}
                 className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingDash ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingDash || loadingAutomation ? 'animate-spin' : ''}`} />
                 <span>Refresh Live Data</span>
               </button>
             </div>
@@ -2224,6 +2295,208 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                       ))}
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* AUTOMATION TAB */}
+            {activeTab === 'automation' && (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Automation Engine &amp; Email Task Queue</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {automationStats?.smtpConfigured
+                          ? 'Live SMTP delivery is configured. Delivered emails are tracked separately from failed or retry-scheduled tasks.'
+                          : 'SMTP is not configured on this server. Emails are captured in the simulated dev mailbox (NOT delivered to customers).'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loadingAutomation}
+                      onClick={() => loadAutomationStats(adminToken)}
+                      className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingAutomation ? 'animate-spin' : ''}`} />
+                      <span>Refresh Automation</span>
+                    </button>
+                  </div>
+
+                  {automationStats && (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">Events Logged</div>
+                          <div className="text-lg font-black text-white font-mono mt-0.5">{automationStats.totalEvents ?? 0}</div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">Queued / Retry</div>
+                          <div className="text-lg font-black text-sky-400 font-mono mt-0.5">{automationStats.totalQueued ?? 0}</div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">SMTP Delivered</div>
+                          <div className="text-lg font-black text-emerald-400 font-mono mt-0.5">{automationStats.successfullyDelivered ?? 0}</div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">Simulated (Unsent)</div>
+                          <div className="text-lg font-black text-amber-400 font-mono mt-0.5">{automationStats.simulatedTasks ?? 0}</div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">Failed Tasks</div>
+                          <div className="text-lg font-black text-rose-400 font-mono mt-0.5">{automationStats.failed ?? 0}</div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                          <div className="text-slate-400 text-[11px]">Storage Source</div>
+                          <div className={`text-xs font-bold font-mono mt-2 ${automationStats.storageSource === 'supabase' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                            {automationStats.storageSource === 'supabase' ? 'Supabase' : 'Local Fallback'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {automationStats.smtpSummary && (
+                        <div className="flex flex-wrap gap-x-4 gap-y-1.5 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-[11px] font-mono text-slate-300">
+                          <span>
+                            Mode:{' '}
+                            <strong className={automationStats.smtpConfigured ? 'text-emerald-400' : 'text-amber-400'}>
+                              {automationStats.smtpConfigured ? 'SMTP Live' : 'Simulated (No Outbound Delivery)'}
+                            </strong>
+                          </span>
+                          <span>Host: {automationStats.smtpSummary.host}</span>
+                          <span>Port: {automationStats.smtpSummary.port}</span>
+                          <span>From: {automationStats.smtpSummary.fromAddress}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                  <h3 className="text-sm font-bold text-white">Email Tasks ({automationStats?.recentTasks?.length ?? 0})</h3>
+                  {!automationStats?.recentTasks?.length ? (
+                    <p className="text-xs text-slate-400">No email tasks recorded yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {automationStats.recentTasks.map((task: any) => (
+                        <div
+                          key={task.id}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-cyan-400 font-bold">{task.order_ref || 'SYSTEM'}</span>
+                              <span className="text-white font-semibold">{task.template_id}</span>
+                              <span className="text-slate-400 truncate">{task.recipient}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              Attempts: {task.attempt_count}/{task.max_attempts}
+                              {task.last_error ? ` · Error: ${task.last_error}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded border ${
+                                task.status === 'sent'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : task.status === 'failed'
+                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                                    : task.status === 'simulated'
+                                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                      : 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                              }`}
+                            >
+                              {task.status === 'simulated' ? 'simulated (not sent)' : task.status}
+                            </span>
+                            {task.status !== 'sent' && (
+                              <button
+                                type="button"
+                                disabled={retryingTaskId === task.id}
+                                onClick={() => handleRetryAutomationTask(task.id)}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/25 font-bold text-[11px] disabled:opacity-50"
+                              >
+                                {retryingTaskId === task.id ? 'Retrying...' : 'Retry'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-white">Automation Activity Logs ({automationStats?.recentLogs?.length ?? 0})</h3>
+                    {!automationStats?.recentLogs?.length ? (
+                      <p className="text-xs text-slate-400">No automation activity logged yet.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                        {automationStats.recentLogs.map((log: any) => (
+                          <div
+                            key={log.id}
+                            className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs space-y-0.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono font-bold text-slate-200">{log.event_type}</span>
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  log.status === 'error'
+                                    ? 'text-rose-400'
+                                    : log.status === 'warning'
+                                      ? 'text-amber-400'
+                                      : 'text-emerald-400'
+                                }`}
+                              >
+                                {log.status}
+                              </span>
+                            </div>
+                            <p className="text-slate-300 leading-relaxed">{log.description}</p>
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {log.order_ref ? `${log.order_ref} · ` : ''}
+                              {new Date(log.created_at).toLocaleString()}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-white">Dev Mailbox &amp; Sent Previews ({automationStats?.recentMailbox?.length ?? 0})</h3>
+                    {!automationStats?.recentMailbox?.length ? (
+                      <p className="text-xs text-slate-400">No mailbox records stored yet.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                        {automationStats.recentMailbox.map((mail: any) => (
+                          <div
+                            key={mail.id}
+                            className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-white truncate">{mail.subject}</span>
+                              <span
+                                className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+                                  mail.status === 'smtp_sent'
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                    : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                }`}
+                              >
+                                {mail.status === 'smtp_sent' ? 'SMTP Sent' : 'Simulated — Not Delivered'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              To: {mail.recipient} {mail.order_ref ? `· ${mail.order_ref}` : ''}
+                            </div>
+                            {mail.text_content && (
+                              <pre className="mt-1 p-2 rounded-lg bg-slate-900 text-[10px] text-slate-300 whitespace-pre-wrap max-h-28 overflow-y-auto font-mono">
+                                {mail.text_content}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
