@@ -277,8 +277,26 @@ function getSupabaseUrlFromEnv(): string {
 }
 
 function getSupabaseServiceKeyFromEnv(): string {
-  const raw = cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') || cleanEnvValue('SUPABASE_SERVICE_KEY');
+  const raw =
+    cleanEnvValue('SUPABASE_SERVICE_ROLE_KEY') ||
+    cleanEnvValue('SUPABASE_SERVICE_KEY') ||
+    cleanEnvValue('SUPABASE_SECRET_KEY');
   return raw.replace(/^Bearer\s+/i, '').trim();
+}
+
+function getSupabaseProjectMetadata(url: string): {
+  projectHost: string | null;
+  projectRef: string | null;
+} {
+  if (!url) return { projectHost: null, projectRef: null };
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname;
+    const ref = host.endsWith('.supabase.co') ? host.split('.')[0] : null;
+    return { projectHost: host, projectRef: ref };
+  } catch {
+    return { projectHost: null, projectRef: null };
+  }
 }
 
 function decodeJwtPayload(key: string): Record<string, any> | null {
@@ -394,89 +412,52 @@ export async function verifySupabaseConnectionOrThrow(): Promise<void> {
   }
 }
 
-export async function checkSupabaseHealth(): Promise<{
+export interface SupabaseTableHealth {
+  table: string;
+  exists: boolean;
+  missingColumns: string[];
+  errorCode: string | null;
+  error: string | null;
+  schemaCacheStale: boolean;
+}
+
+export interface SupabaseHealthReport {
   configured: boolean;
+  storageMode: 'supabase' | 'local_fallback';
+  projectRef: string | null;
+  projectHost: string | null;
   schemaReady: boolean;
+  schemaCacheStale: boolean;
   authError: boolean;
   missingTables: string[];
   pendingColumns: string[];
+  verifiedTablesCount: number;
+  totalRequiredTables: number;
+  tableStatuses: SupabaseTableHealth[];
+  checkedAt: string;
   error: string | null;
-}> {
-  const sb = getSupabaseAdmin();
-  if (!sb) {
-    return {
-      configured: false,
-      schemaReady: false,
-      authError: false,
-      missingTables: [],
-      pendingColumns: [],
-      error: 'VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is not configured.',
-    };
-  }
+}
 
-  const serviceKey = getSupabaseServiceKeyFromEnv();
-  if (isPublishableOrAnonSupabaseKey(serviceKey)) {
-    return {
-      configured: true,
-      schemaReady: false,
-      authError: true,
-      missingTables: [],
-      pendingColumns: [],
-      error:
-        'SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key. Replace it with your Supabase secret/service_role key.',
-    };
-  }
-
-  const requiredTables = [
-    'orders',
-    'order_notifications',
-    'store_settings',
-    'payment_transactions',
-    'admin_notifications',
-    'email_tasks',
-    'automation_logs',
-    'dev_mailbox',
-  ];
-  const missingTables: string[] = [];
-  const pendingColumns: string[] = [];
-  let lastError: string | null = null;
-
-  for (const table of requiredTables) {
-    try {
-      const { error } = await sb.from(table).select('*').limit(1);
-      if (error) {
-        if (isSupabaseAuthErrorMessage(error.message)) {
-          return {
-            configured: true,
-            schemaReady: false,
-            authError: true,
-            missingTables: [],
-            pendingColumns: [],
-            error: formatSupabaseErrorMessage(error.message),
-          };
-        }
-        missingTables.push(table);
-        lastError = error.message;
-      }
-    } catch (err: any) {
-      const msg = err?.message || `Failed querying ${table}`;
-      if (isSupabaseAuthErrorMessage(msg)) {
-        return {
-          configured: true,
-          schemaReady: false,
-          authError: true,
-          missingTables: [],
-          pendingColumns: [],
-          error: formatSupabaseErrorMessage(msg),
-        };
-      }
-      missingTables.push(table);
-      lastError = msg;
-    }
-  }
-
-  if (!missingTables.includes('orders')) {
-    const extendedOrderCols = [
+const REQUIRED_SUPABASE_SCHEMA: Array<{ table: string; columns: string[] }> = [
+  {
+    table: 'orders',
+    columns: [
+      'id',
+      'order_ref',
+      'customer_name',
+      'email',
+      'phone',
+      'address',
+      'city',
+      'state',
+      'country',
+      'postal_code',
+      'product_name',
+      'quantity',
+      'unit_price',
+      'total_amount',
+      'status',
+      'created_at',
       'variant_id',
       'variant_sku',
       'variant_name',
@@ -514,52 +495,12 @@ export async function checkSupabaseHealth(): Promise<{
       'notified_delivered_at',
       'notified_problem_at',
       'updated_at',
-    ];
-    try {
-      const { error: probeErr } = await sb.from('orders').select(extendedOrderCols.join(',')).limit(1);
-      if (probeErr) {
-        for (const col of extendedOrderCols) {
-          try {
-            const { error } = await sb.from('orders').select(col).limit(1);
-            if (error) {
-              pendingColumns.push(`orders.${col}`);
-            }
-          } catch {
-            pendingColumns.push(`orders.${col}`);
-          }
-        }
-      }
-    } catch {
-      pendingColumns.push('orders.*');
-    }
-  }
-
-  if (!missingTables.includes('payment_transactions')) {
-    const extendedTxCols = ['order_ref', 'payment_mode', 'channel', 'gateway_response', 'paid_at'];
-    try {
-      const { error: txProbeErr } = await sb
-        .from('payment_transactions')
-        .select(extendedTxCols.join(','))
-        .limit(1);
-      if (txProbeErr) {
-        for (const col of extendedTxCols) {
-          try {
-            const { error } = await sb.from('payment_transactions').select(col).limit(1);
-            if (error) {
-              pendingColumns.push(`payment_transactions.${col}`);
-            }
-          } catch {
-            pendingColumns.push(`payment_transactions.${col}`);
-          }
-        }
-      }
-    } catch {
-      pendingColumns.push('payment_transactions.*');
-    }
-  }
-
-  if (!missingTables.includes('order_notifications')) {
-    const extendedNotifCols = [
+    ],
+  },
+  {
+    table: 'order_notifications',
+    columns: [
+      'id',
       'order_ref',
       'event_type',
       'recipient_email',
@@ -567,47 +508,303 @@ export async function checkSupabaseHealth(): Promise<{
       'status',
       'error_message',
       'sent_at',
-    ];
-    try {
-      const { error: notifProbeErr } = await sb
-        .from('order_notifications')
-        .select(extendedNotifCols.join(','))
-        .limit(1);
-      if (notifProbeErr) {
-        for (const col of extendedNotifCols) {
-          try {
-            const { error } = await sb.from('order_notifications').select(col).limit(1);
-            if (error) {
-              pendingColumns.push(`order_notifications.${col}`);
-            }
-          } catch {
-            pendingColumns.push(`order_notifications.${col}`);
-          }
-        }
-      }
-    } catch {
-      pendingColumns.push('order_notifications.*');
-    }
+    ],
+  },
+  {
+    table: 'admin_notifications',
+    columns: [
+      'id',
+      'notification_key',
+      'event_type',
+      'severity',
+      'order_ref',
+      'title',
+      'message',
+      'metadata',
+      'is_read',
+      'read_at',
+      'created_at',
+    ],
+  },
+  {
+    table: 'store_settings',
+    columns: ['key', 'value', 'updated_at'],
+  },
+  {
+    table: 'payment_transactions',
+    columns: [
+      'id',
+      'payment_reference',
+      'order_ref',
+      'email',
+      'amount_kobo',
+      'currency',
+      'payment_mode',
+      'payment_status',
+      'channel',
+      'gateway_response',
+      'paid_at',
+      'created_at',
+      'updated_at',
+    ],
+  },
+  {
+    table: 'email_tasks',
+    columns: [
+      'id',
+      'recipient',
+      'subject',
+      'template_id',
+      'order_ref',
+      'status',
+      'attempt_count',
+      'max_attempts',
+      'last_error',
+      'payload',
+      'created_at',
+      'updated_at',
+      'sent_at',
+    ],
+  },
+  {
+    table: 'automation_logs',
+    columns: ['id', 'event_type', 'description', 'order_ref', 'status', 'created_at'],
+  },
+  {
+    table: 'dev_mailbox',
+    columns: [
+      'id',
+      'recipient',
+      'subject',
+      'template_id',
+      'order_ref',
+      'html_content',
+      'text_content',
+      'status',
+      'created_at',
+    ],
+  },
+];
+
+function isSchemaCacheMissError(code?: string | null, msg?: string | null): boolean {
+  const c = String(code || '').toUpperCase();
+  const m = String(msg || '');
+  return (
+    c === 'PGRST205' ||
+    c === 'PGRST204' ||
+    /schema cache|could not find the table|could not find the '.*' column/i.test(m)
+  );
+}
+
+export async function checkSupabaseHealth(): Promise<SupabaseHealthReport> {
+  const checkedAt = new Date().toISOString();
+  const url = getSupabaseUrlFromEnv();
+  const { projectHost, projectRef } = getSupabaseProjectMetadata(url);
+  const totalRequiredTables = REQUIRED_SUPABASE_SCHEMA.length;
+  const sb = getSupabaseAdmin();
+
+  if (!sb) {
+    return {
+      configured: false,
+      storageMode: 'local_fallback',
+      projectRef,
+      projectHost,
+      schemaReady: false,
+      schemaCacheStale: false,
+      authError: false,
+      missingTables: [],
+      pendingColumns: [],
+      verifiedTablesCount: 0,
+      totalRequiredTables,
+      tableStatuses: [],
+      checkedAt,
+      error:
+        'Supabase environment variables (SUPABASE_URL / VITE_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) are not configured on this server. Using temporary local fallback storage.',
+    };
   }
+
+  const serviceKey = getSupabaseServiceKeyFromEnv();
+  if (isPublishableOrAnonSupabaseKey(serviceKey)) {
+    return {
+      configured: true,
+      storageMode: 'supabase',
+      projectRef,
+      projectHost,
+      schemaReady: false,
+      schemaCacheStale: false,
+      authError: true,
+      missingTables: [],
+      pendingColumns: [],
+      verifiedTablesCount: 0,
+      totalRequiredTables,
+      tableStatuses: [],
+      checkedAt,
+      error:
+        'SUPABASE_SERVICE_ROLE_KEY is set to a public/anon key. Replace it with your Supabase secret (sb_secret_...) or service_role key.',
+    };
+  }
+
+  const projectMismatch = getProjectRefMismatchMessage(url, serviceKey);
+  if (projectMismatch) {
+    return {
+      configured: true,
+      storageMode: 'supabase',
+      projectRef,
+      projectHost,
+      schemaReady: false,
+      schemaCacheStale: false,
+      authError: true,
+      missingTables: [],
+      pendingColumns: [],
+      verifiedTablesCount: 0,
+      totalRequiredTables,
+      tableStatuses: [],
+      checkedAt,
+      error: projectMismatch,
+    };
+  }
+
+  // Probe all required tables and their exact columns in parallel against the live database
+  const tableStatuses = await Promise.all(
+    REQUIRED_SUPABASE_SCHEMA.map(async ({ table, columns }): Promise<SupabaseTableHealth> => {
+      try {
+        const { error: probeErr } = await sb.from(table).select(columns.join(',')).limit(1);
+        if (!probeErr) {
+          return {
+            table,
+            exists: true,
+            missingColumns: [],
+            errorCode: null,
+            error: null,
+            schemaCacheStale: false,
+          };
+        }
+
+        if (isSupabaseAuthErrorMessage(probeErr.message)) {
+          return {
+            table,
+            exists: false,
+            missingColumns: [],
+            errorCode: probeErr.code || 'AUTH_ERROR',
+            error: formatSupabaseErrorMessage(probeErr.message),
+            schemaCacheStale: false,
+          };
+        }
+
+        // Check whether the table itself exists (select only *)
+        const { error: existsErr } = await sb.from(table).select('*').limit(1);
+        if (existsErr) {
+          return {
+            table,
+            exists: false,
+            missingColumns: [],
+            errorCode: existsErr.code || null,
+            error: existsErr.message,
+            schemaCacheStale: isSchemaCacheMissError(existsErr.code, existsErr.message),
+          };
+        }
+
+        // Table exists, probe exact missing columns in parallel
+        const colChecks = await Promise.all(
+          columns.map(async (col) => {
+            try {
+              const { error } = await sb.from(table).select(col).limit(1);
+              return error ? { col, error } : null;
+            } catch (err: any) {
+              return { col, error: { code: null, message: err?.message || `Failed querying ${col}` } };
+            }
+          })
+        );
+
+        const failedCols = colChecks.filter(Boolean) as Array<{
+          col: string;
+          error: { code?: string | null; message?: string | null };
+        }>;
+        const cacheStale = failedCols.some((c) =>
+          isSchemaCacheMissError(c.error.code, c.error.message)
+        );
+
+        return {
+          table,
+          exists: true,
+          missingColumns: failedCols.map((c) => c.col),
+          errorCode: failedCols[0]?.error?.code || probeErr.code || null,
+          error: failedCols.length > 0 ? probeErr.message : null,
+          schemaCacheStale: cacheStale || isSchemaCacheMissError(probeErr.code, probeErr.message),
+        };
+      } catch (err: any) {
+        return {
+          table,
+          exists: false,
+          missingColumns: [],
+          errorCode: null,
+          error: err?.message || `Failed querying ${table}`,
+          schemaCacheStale: false,
+        };
+      }
+    })
+  );
+
+  const authFailure = tableStatuses.find((s) => s.errorCode === 'AUTH_ERROR');
+  if (authFailure) {
+    return {
+      configured: true,
+      storageMode: 'supabase',
+      projectRef,
+      projectHost,
+      schemaReady: false,
+      schemaCacheStale: false,
+      authError: true,
+      missingTables: [],
+      pendingColumns: [],
+      verifiedTablesCount: 0,
+      totalRequiredTables,
+      tableStatuses,
+      checkedAt,
+      error: authFailure.error || 'Database authentication failed.',
+    };
+  }
+
+  const missingTables = tableStatuses.filter((s) => !s.exists).map((s) => s.table);
+  const pendingColumns = tableStatuses.flatMap((s) =>
+    s.missingColumns.map((col) => `${s.table}.${col}`)
+  );
+  const verifiedTablesCount = tableStatuses.filter(
+    (s) => s.exists && s.missingColumns.length === 0
+  ).length;
+  const schemaCacheStale = tableStatuses.some((s) => s.schemaCacheStale);
+  const schemaReady = missingTables.length === 0 && pendingColumns.length === 0;
 
   const issues: string[] = [];
   if (missingTables.length > 0) {
-    issues.push(`Missing Supabase tables (${missingTables.join(', ')}).`);
+    issues.push(`Tables not found in connected database: ${missingTables.join(', ')}.`);
   }
   if (pendingColumns.length > 0) {
-    issues.push(`New schema columns pending migration (${pendingColumns.join(', ')}).`);
+    issues.push(`Columns not found: ${pendingColumns.join(', ')}.`);
   }
-  if (issues.length > 0) {
-    issues.push('Run the latest supabase-schema.sql in your Supabase SQL Editor.');
+  if (schemaCacheStale) {
+    issues.push(
+      "If you already ran supabase-schema.sql, execute \"NOTIFY pgrst, 'reload schema';\" in your Supabase SQL Editor to refresh PostgREST's API cache, then click Verify DB."
+    );
+  } else if (!schemaReady) {
+    issues.push('Run the latest idempotent supabase-schema.sql in your Supabase SQL Editor.');
   }
 
   return {
     configured: true,
-    schemaReady: missingTables.length === 0 && pendingColumns.length === 0,
+    storageMode: 'supabase',
+    projectRef,
+    projectHost,
+    schemaReady,
+    schemaCacheStale,
     authError: false,
     missingTables,
     pendingColumns,
-    error: issues.length > 0 ? issues.join(' ') : lastError,
+    verifiedTablesCount,
+    totalRequiredTables,
+    tableStatuses,
+    checkedAt,
+    error: issues.length > 0 ? issues.join(' ') : null,
   };
 }
 
@@ -1109,22 +1306,26 @@ export async function updatePricingConfig(next: Partial<PricingConfig>): Promise
     updatedAt: new Date().toISOString(),
   };
 
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    const { error } = await sb.from('store_settings').upsert({
+      key: 'pricing_config',
+      value: merged,
+      updated_at: merged.updatedAt,
+    });
+    if (error) {
+      const friendly = formatSupabaseErrorMessage(
+        error.message,
+        'Failed saving pricing configuration to Supabase'
+      );
+      console.error('[Store] Supabase store_settings upsert error:', friendly);
+      throw new Error(friendly);
+    }
+  }
+
   const state = loadLocalState();
   state.pricing = merged;
   saveLocalState(state);
-
-  const sb = getSupabaseAdmin();
-  if (sb) {
-    try {
-      await sb.from('store_settings').upsert({
-        key: 'pricing_config',
-        value: merged,
-        updated_at: merged.updatedAt,
-      });
-    } catch (err) {
-      console.warn('[Store] Supabase store_settings upsert notice:', err);
-    }
-  }
 
   return merged;
 }

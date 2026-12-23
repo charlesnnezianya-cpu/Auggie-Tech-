@@ -1787,6 +1787,7 @@ export function createApiApp(): Express {
   app.post('/api/cj/shipping', handlePublicShipping);
 
   app.get('/api/pricing/public', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const limit = checkRateLimit(req, 'pricing-public', 120, 60 * 1000);
     if (!limit.allowed) {
       res.setHeader('Retry-After', String(limit.retryAfterSec));
@@ -1816,6 +1817,7 @@ export function createApiApp(): Express {
   // ------------------------------------------------------------------
 
   app.get('/api/payments/paystack/config', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     return res.json(paystackClient.getPublicConfig());
   });
 
@@ -2450,15 +2452,50 @@ export function createApiApp(): Express {
     return res.json({ token: session.token, expiresAt: session.expiresAt });
   });
 
+  app.get('/api/admin/supabase/health', requireAdmin, async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const health = await checkSupabaseHealth();
+      return res.json(health);
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || 'Failed verifying Supabase database schema.',
+      });
+    }
+  });
+
   app.get('/api/admin/dashboard', requireAdmin, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
       const forceRefresh = req.query.refresh === '1';
-      const { pricing, fxSnapshot } = await getLiveSyncedPricingConfig({ forceFxRefresh: forceRefresh });
       let cjProduct = null;
       let cjNigeriaFreight: any[] = [];
       let cjIntlFreight: any[] = [];
       let cjAuthenticated = false;
       let cjAuthError: string | null = null;
+
+      const emailStatus = getEmailProviderStatus();
+      const forceEmailRefresh = forceRefresh;
+
+      const [
+        { pricing, fxSnapshot },
+        orders,
+        notifications,
+        adminNotifications,
+        paymentTransactions,
+        supabaseHealth,
+        resendHealth,
+      ] = await Promise.all([
+        getLiveSyncedPricingConfig({ forceFxRefresh: forceRefresh }),
+        listOrdersAdmin(),
+        listNotificationsAdmin(),
+        listAdminNotifications(),
+        listPaymentTransactionsAdmin(),
+        checkSupabaseHealth(),
+        emailStatus.provider === 'resend'
+          ? verifyResendConnectionAndDomain(forceEmailRefresh)
+          : Promise.resolve(null),
+      ]);
 
       if (cjClient.hasApiKey()) {
         try {
@@ -2476,27 +2513,6 @@ export function createApiApp(): Express {
           console.warn('[Admin Dashboard] CJ sync notice:', err);
         }
       }
-
-      const emailStatus = getEmailProviderStatus();
-      const forceEmailRefresh = forceRefresh;
-
-      const [
-        orders,
-        notifications,
-        adminNotifications,
-        paymentTransactions,
-        supabaseHealth,
-        resendHealth,
-      ] = await Promise.all([
-        listOrdersAdmin(),
-        listNotificationsAdmin(),
-        listAdminNotifications(),
-        listPaymentTransactionsAdmin(),
-        checkSupabaseHealth(),
-        emailStatus.provider === 'resend'
-          ? verifyResendConnectionAndDomain(forceEmailRefresh)
-          : Promise.resolve(null),
-      ]);
 
       const orderStats = computeOrderKpiStats(orders, paymentTransactions);
       const unreadAdminAlertsCount = adminNotifications.filter((n) => !n.is_read).length;
@@ -2555,10 +2571,18 @@ export function createApiApp(): Express {
           cjPayType: cjClient.getConfiguredPayType(),
           cjProductSku: getTargetCjProductSku(),
           supabaseAdminConfigured: supabaseHealth.configured,
+          supabaseStorageMode: supabaseHealth.storageMode,
+          supabaseProjectRef: supabaseHealth.projectRef,
+          supabaseProjectHost: supabaseHealth.projectHost,
           supabaseSchemaReady: supabaseHealth.schemaReady,
+          supabaseSchemaCacheStale: supabaseHealth.schemaCacheStale,
           supabaseAuthError: supabaseHealth.authError,
           supabaseMissingTables: supabaseHealth.missingTables,
           supabasePendingColumns: supabaseHealth.pendingColumns,
+          supabaseVerifiedTablesCount: supabaseHealth.verifiedTablesCount,
+          supabaseTotalRequiredTables: supabaseHealth.totalRequiredTables,
+          supabaseTableStatuses: supabaseHealth.tableStatuses,
+          supabaseCheckedAt: supabaseHealth.checkedAt,
           supabaseError: supabaseHealth.error,
           emailConfigured: emailStatus.configured,
           emailProvider: emailStatus.provider,

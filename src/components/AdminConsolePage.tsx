@@ -200,6 +200,8 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
   >('all');
   const [loadingDash, setLoadingDash] = useState(false);
   const [savingPricing, setSavingPricing] = useState(false);
+  const [confirmingNgn, setConfirmingNgn] = useState(false);
+  const [verifyingDb, setVerifyingDb] = useState(false);
   const [refreshingFx, setRefreshingFx] = useState(false);
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
@@ -258,6 +260,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       const result = await safeFetchJson<any>(
         `/api/admin/dashboard${silent ? '' : '?refresh=1'}`,
         {
+          cache: 'no-store',
           headers: { Authorization: `Bearer ${token}` },
         }
       );
@@ -385,15 +388,108 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
       if (!result.ok || !result.data?.pricing) {
         throw new Error(result.error || 'Failed updating pricing configuration');
       }
-      setPricingDraft(result.data.pricing);
+      const savedPricing = result.data.pricing;
+      setPricingDraft(savedPricing);
       setFeedbackMsg({
         type: 'success',
-        text: 'Selling prices, FX sync, Paystack fees, and shipping configuration saved.',
+        text:
+          savedPricing.ngnChargeConfirmed && savedPricing.ngnPaymentAmount > 0
+            ? `Pricing saved — Paystack NGN checkout is active at ${formatNgn(savedPricing.ngnPaymentAmount)} NGN.`
+            : 'Pricing saved. NGN settlement amount is not yet confirmed for live checkout.',
       });
     } catch (err: any) {
       setFeedbackMsg({ type: 'error', text: err.message || 'Failed saving pricing.' });
     } finally {
       setSavingPricing(false);
+    }
+  };
+
+  const handleConfirmNgnPrice = async () => {
+    if (!pricingDraft || !adminToken) return;
+    const amount = Math.round(Number(pricingDraft.ngnPaymentAmount || 0));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setFeedbackMsg({
+        type: 'error',
+        text: 'Enter a valid fixed NGN payment amount greater than zero before confirming.',
+      });
+      return;
+    }
+    setConfirmingNgn(true);
+    setFeedbackMsg(null);
+    try {
+      const result = await safeFetchJson<any>('/api/admin/pricing/confirm-ngn', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ ngnPaymentAmount: amount, confirm: true }),
+      });
+      if (!result.ok || !result.data?.pricing) {
+        throw new Error(result.error || 'Failed confirming NGN payment amount.');
+      }
+      setPricingDraft(result.data.pricing);
+      setFeedbackMsg({
+        type: 'success',
+        text: `Confirmed! Paystack checkout is now active at ${formatNgn(result.data.ngnPaymentAmount)} NGN.`,
+      });
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Failed confirming NGN amount.' });
+    } finally {
+      setConfirmingNgn(false);
+    }
+  };
+
+  const handleVerifySupabase = async () => {
+    if (!adminToken) return;
+    setVerifyingDb(true);
+    setFeedbackMsg(null);
+    try {
+      const result = await safeFetchJson<any>('/api/admin/supabase/health', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (result.status === 401) {
+        setAdminToken('');
+        return;
+      }
+      if (!result.ok || !result.data) {
+        throw new Error(result.error || 'Failed verifying Supabase database.');
+      }
+      const h = result.data;
+      setIntegrations((prev: any) => ({
+        ...(prev || {}),
+        supabaseAdminConfigured: h.configured,
+        supabaseStorageMode: h.storageMode,
+        supabaseProjectRef: h.projectRef,
+        supabaseProjectHost: h.projectHost,
+        supabaseSchemaReady: h.schemaReady,
+        supabaseSchemaCacheStale: h.schemaCacheStale,
+        supabaseAuthError: h.authError,
+        supabaseMissingTables: h.missingTables || [],
+        supabasePendingColumns: h.pendingColumns || [],
+        supabaseVerifiedTablesCount: h.verifiedTablesCount ?? 0,
+        supabaseTotalRequiredTables: h.totalRequiredTables ?? 8,
+        supabaseTableStatuses: h.tableStatuses || [],
+        supabaseCheckedAt: h.checkedAt,
+        supabaseError: h.error,
+      }));
+      if (h.configured && h.schemaReady) {
+        setFeedbackMsg({
+          type: 'success',
+          text: `Supabase verified: ${h.verifiedTablesCount}/${h.totalRequiredTables} tables and all required columns ready${h.projectRef ? ` (project ${h.projectRef})` : ''}.`,
+        });
+      } else {
+        setFeedbackMsg({
+          type: 'error',
+          text: h.error || 'Supabase verification reported pending issues.',
+        });
+      }
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err.message || 'Unable to verify database status.' });
+    } finally {
+      setVerifyingDb(false);
     }
   };
 
@@ -1185,26 +1281,46 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         : 'Missing Key'}
                   </span>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Supabase Database</span>
-                  <span
-                    className={
-                      integrations.supabaseAuthError
-                        ? 'text-rose-400 font-bold'
-                        : integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
-                          ? 'text-emerald-400 font-bold'
-                          : 'text-amber-400 font-bold'
-                    }
-                    title={integrations.supabaseError || undefined}
-                  >
-                    {!integrations.supabaseAdminConfigured
-                      ? 'Local Fallback Active'
-                      : integrations.supabaseAuthError
-                        ? 'Invalid API Key'
-                        : integrations.supabaseSchemaReady
-                          ? 'Connected & Ready'
-                          : 'Migration Pending'}
-                  </span>
+                <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Supabase Database</span>
+                    <button
+                      type="button"
+                      disabled={verifyingDb}
+                      onClick={handleVerifySupabase}
+                      className="text-[11px] font-medium text-sky-300 hover:text-sky-200 disabled:opacity-50 inline-flex items-center gap-1"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${verifyingDb ? 'animate-spin' : ''}`} />
+                      <span>{verifyingDb ? 'Checking...' : 'Verify DB'}</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={
+                        integrations.supabaseAuthError
+                          ? 'text-rose-400 font-semibold'
+                          : integrations.supabaseAdminConfigured && integrations.supabaseSchemaReady
+                            ? 'text-emerald-400 font-semibold'
+                            : 'text-amber-400 font-semibold'
+                      }
+                      title={integrations.supabaseError || undefined}
+                    >
+                      {!integrations.supabaseAdminConfigured
+                        ? 'Local Fallback Active'
+                        : integrations.supabaseAuthError
+                          ? 'Invalid API Key'
+                          : integrations.supabaseSchemaReady
+                            ? `Connected (${integrations.supabaseVerifiedTablesCount ?? 8}/${integrations.supabaseTotalRequiredTables ?? 8})`
+                            : integrations.supabaseSchemaCacheStale
+                              ? 'Reload Schema Cache'
+                              : `Schema Pending (${integrations.supabaseVerifiedTablesCount ?? 0}/${integrations.supabaseTotalRequiredTables ?? 8})`}
+                    </span>
+                    {integrations.supabaseProjectRef && (
+                      <span className="text-[10px] font-mono text-slate-500 truncate max-w-[110px]">
+                        {integrations.supabaseProjectRef}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                   <span className="text-slate-400">Email Provider</span>
@@ -1246,31 +1362,58 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
               </div>
             )}
 
-            {integrations?.supabaseAdminConfigured && !integrations?.supabaseSchemaReady && (
+            {integrations && (!integrations.supabaseAdminConfigured || !integrations.supabaseSchemaReady) && (
               <div
-                className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
                   integrations.supabaseAuthError
                     ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
                     : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                 }`}
               >
-                <AlertCircle
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    integrations.supabaseAuthError ? 'text-rose-400' : 'text-amber-400'
-                  }`}
-                />
-                <div>
-                  <p className="font-bold">
-                    {integrations.supabaseAuthError
-                      ? 'Supabase API Key Authentication Error'
-                      : 'Supabase Schema Update Available'}
-                  </p>
-                  <p className={integrations.supabaseAuthError ? 'text-rose-200/85 mt-0.5' : 'text-amber-200/80 mt-0.5'}>
-                    {integrations.supabaseAuthError
-                      ? integrations.supabaseError
-                      : `${integrations.supabaseError} Until applied in Supabase SQL Editor, new fields mirror cleanly into store_settings / JSON metadata without breaking checkout.`}
-                  </p>
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      integrations.supabaseAuthError ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-semibold">
+                      {!integrations.supabaseAdminConfigured
+                        ? 'Supabase Not Configured on This Server'
+                        : integrations.supabaseAuthError
+                          ? 'Supabase API Key Authentication Error'
+                          : integrations.supabaseSchemaCacheStale
+                            ? 'Supabase Schema Cache Needs Refresh'
+                            : 'Supabase Schema Verification Issues'}
+                    </p>
+                    <p className={integrations.supabaseAuthError ? 'text-rose-200/85 leading-relaxed' : 'text-amber-200/85 leading-relaxed'}>
+                      {integrations.supabaseError}
+                    </p>
+                    {Array.isArray(integrations.supabaseMissingTables) &&
+                      integrations.supabaseMissingTables.length > 0 && (
+                        <p className="font-mono text-[11px] text-amber-100/90 break-words">
+                          Missing tables: {integrations.supabaseMissingTables.join(', ')}
+                        </p>
+                      )}
+                    {Array.isArray(integrations.supabasePendingColumns) &&
+                      integrations.supabasePendingColumns.length > 0 && (
+                        <p className="font-mono text-[11px] text-amber-100/90 break-words">
+                          Missing columns: {integrations.supabasePendingColumns.join(', ')}
+                        </p>
+                      )}
+                  </div>
                 </div>
+                {integrations.supabaseAdminConfigured && (
+                  <button
+                    type="button"
+                    disabled={verifyingDb}
+                    onClick={handleVerifySupabase}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${verifyingDb ? 'animate-spin' : ''}`} />
+                    <span>{verifyingDb ? 'Verifying...' : 'Re-Verify DB'}</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2000,14 +2143,31 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                   </div>
 
                   {!pricingDraft.ngnChargeConfirmed && (
-                    <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs leading-relaxed flex items-start gap-2.5">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                      <div>
-                        <p className="font-bold text-amber-300">Confirmation Required: Final NGN Charge Amount</p>
-                        <p className="mt-0.5 text-amber-200/90">
-                          No NGN amount has been assumed automatically for the $89.00 USD product. Enter your desired fixed NGN amount below, check &ldquo;Confirm NGN payment amount for live Paystack checkout&rdquo;, and save to activate Paystack NGN checkout.
-                        </p>
+                    <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs leading-relaxed flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                        <div>
+                          <p className="font-semibold text-amber-300">Confirmation Required: Final NGN Charge Amount</p>
+                          <p className="mt-0.5 text-amber-200/90">
+                            No NGN amount has been assumed automatically for the {formatUsd(displayUsd)} USD product. Enter your desired fixed NGN amount below, check &ldquo;Confirm NGN payment amount for live Paystack checkout&rdquo;, and save (or click Confirm NGN Checkout) to activate Paystack NGN checkout.
+                          </p>
+                        </div>
                       </div>
+                      {pricingDraft.ngnPaymentAmount > 0 && (
+                        <button
+                          type="button"
+                          disabled={confirmingNgn}
+                          onClick={handleConfirmNgnPrice}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shrink-0 inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {confirmingNgn ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          <span>Confirm {formatNgn(pricingDraft.ngnPaymentAmount)}</span>
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -2036,11 +2196,13 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                             }
                             return c;
                           });
+                          const ngnChanged = Math.round(autoNgn) !== Math.round(pricingDraft.ngnPaymentAmount || 0);
                           setPricingDraft({
                             ...pricingDraft,
                             displayPriceUsd: val,
                             baseSellingPriceUsd: val > 0 ? val : null,
                             ngnPaymentAmount: autoNgn,
+                            ngnChargeConfirmed: ngnChanged ? false : pricingDraft.ngnChargeConfirmed,
                             currencies: updatedCurrencies,
                           });
                         }}
@@ -2533,10 +2695,18 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                         )}
                       </span>
                     </div>
-                    <div className="flex justify-between text-slate-300">
+                    <div className="flex justify-between text-slate-300 gap-2">
                       <span>Paystack Payment (NGN):</span>
-                      <span className="text-cyan-300 font-bold">
-                        {sellingNgn > 0 ? `${formatNgn(sellingNgn)} NGN` : 'Not Set'}
+                      <span
+                        className={
+                          sellingNgn > 0 && pricingDraft.ngnChargeConfirmed
+                            ? 'text-emerald-300 font-semibold'
+                            : 'text-amber-300 font-semibold'
+                        }
+                      >
+                        {sellingNgn > 0
+                          ? `${formatNgn(sellingNgn)} NGN ${pricingDraft.ngnChargeConfirmed ? '(Confirmed)' : '(Unconfirmed)'}`
+                          : 'Not Set'}
                       </span>
                     </div>
                     <div className="flex justify-between text-slate-300">
@@ -2737,12 +2907,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
 
       {/* ORDER DETAIL MODAL */}
       {selectedOrderModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 overflow-y-auto flex items-start sm:items-center justify-center p-3 sm:p-6">
           <div
             className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm"
             onClick={() => setSelectedOrderModal(null)}
           />
-          <div className="relative bg-slate-900 border border-cyan-500/40 rounded-3xl max-w-2xl w-full p-6 shadow-2xl z-10 space-y-5 text-xs my-auto">
+          <div className="relative bg-slate-900 border border-cyan-500/40 rounded-2xl sm:rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl z-10 space-y-5 text-xs my-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div>
                 <span className="text-[10px] font-mono text-cyan-400 font-bold uppercase tracking-wider">

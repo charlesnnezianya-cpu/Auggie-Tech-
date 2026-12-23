@@ -858,7 +858,31 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
     });
     const sbHealth = await checkSupabaseHealth();
     assert.equal(sbHealth.configured, false);
+    assert.equal(sbHealth.storageMode, 'local_fallback');
     assert.equal(sbHealth.authError, false);
+    assert.equal(sbHealth.totalRequiredTables, 8);
+    assert.equal(sbHealth.verifiedTablesCount, 0);
+    assert.equal(typeof sbHealth.checkedAt, 'string');
+
+    // G. Admin Supabase health endpoint requires auth and disables caching
+    const unauthSbHealth = await fetch(`${baseUrl}/api/admin/supabase/health`);
+    assert.equal(unauthSbHealth.status, 401);
+
+    const authSbHealth = await fetch(`${baseUrl}/api/admin/supabase/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(authSbHealth.status, 200);
+    assert.match(authSbHealth.headers.get('cache-control') || '', /no-store/i);
+    const authSbBody: any = await authSbHealth.json();
+    assert.equal(authSbBody.configured, false);
+    assert.equal(authSbBody.storageMode, 'local_fallback');
+    assert.equal(authSbBody.totalRequiredTables, 8);
+
+    // Public pricing & paystack config disable caching so updates propagate immediately
+    const pubPriceCheck = await fetch(`${baseUrl}/api/pricing/public`);
+    assert.match(pubPriceCheck.headers.get('cache-control') || '', /no-store/i);
+    const pubPayCheck = await fetch(`${baseUrl}/api/payments/paystack/config`);
+    assert.match(pubPayCheck.headers.get('cache-control') || '', /no-store/i);
 
     // Invalid anon/publishable key is detected safely without crashing startup or leaking key
     process.env.SUPABASE_URL = 'https://example-proj.supabase.co';
@@ -871,6 +895,11 @@ test('Production configuration checks: Paystack missing/mismatch/test, NGN confi
         /public\/anon key/i.test(err.message) &&
         !err.message.includes('sb_publishable_wrong_anon_key_value')
     );
+    const sbHealthBadKey = await checkSupabaseHealth();
+    assert.equal(sbHealthBadKey.configured, true);
+    assert.equal(sbHealthBadKey.authError, true);
+    assert.equal(sbHealthBadKey.projectRef, 'example-proj');
+    assert.ok(!JSON.stringify(sbHealthBadKey).includes('sb_publishable_wrong_anon_key_value'));
   } finally {
     for (const k of snapshotKeys) {
       if (saved[k] === undefined) delete process.env[k];
