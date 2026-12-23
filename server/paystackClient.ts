@@ -70,42 +70,137 @@ function getMetadataSigningSecret(): string {
   );
 }
 
+export interface PaystackKeyDiagnostics {
+  hasPublicKey: boolean;
+  hasSecretKey: boolean;
+  publicKeyMode: 'test' | 'live' | 'invalid' | 'missing';
+  secretKeyMode: 'test' | 'live' | 'invalid' | 'missing';
+  envMode: string;
+}
+
 class PaystackClient {
+  private classifyKey(key: string, expectedPrefix: 'pk' | 'sk'): 'test' | 'live' | 'invalid' | 'missing' {
+    if (!key) return 'missing';
+    if (key.startsWith(`${expectedPrefix}_test_`)) return 'test';
+    if (key.startsWith(`${expectedPrefix}_live_`)) return 'live';
+    return 'invalid';
+  }
+
+  private getActiveKeyPair(): { publicKey: string; secretKey: string; envMode: string } {
+    const envMode = getCleanEnv('PAYSTACK_MODE').toLowerCase();
+    const basePub = getCleanEnv('PAYSTACK_PUBLIC_KEY');
+    const baseSec = getCleanEnv('PAYSTACK_SECRET_KEY');
+    const testPub = getCleanEnv('PAYSTACK_TEST_PUBLIC_KEY');
+    const testSec = getCleanEnv('PAYSTACK_TEST_SECRET_KEY');
+    const livePub = getCleanEnv('PAYSTACK_LIVE_PUBLIC_KEY');
+    const liveSec = getCleanEnv('PAYSTACK_LIVE_SECRET_KEY');
+
+    if (envMode === 'test') {
+      return {
+        publicKey: testPub || basePub,
+        secretKey: testSec || baseSec,
+        envMode,
+      };
+    }
+
+    if (envMode === 'live') {
+      return {
+        publicKey: livePub || basePub,
+        secretKey: liveSec || baseSec,
+        envMode,
+      };
+    }
+
+    // Default to LIVE mode when live keys are supplied and PAYSTACK_MODE is not explicitly set to "test"
+    if (livePub || liveSec) {
+      return {
+        publicKey: livePub,
+        secretKey: liveSec,
+        envMode: 'live',
+      };
+    }
+
+    return {
+      publicKey: basePub,
+      secretKey: baseSec,
+      envMode,
+    };
+  }
+
   public getPublicKey(): string {
-    return getCleanEnv('PAYSTACK_PUBLIC_KEY');
+    return this.getActiveKeyPair().publicKey;
   }
 
   private getSecretKey(): string {
-    return getCleanEnv('PAYSTACK_SECRET_KEY');
+    return this.getActiveKeyPair().secretKey;
+  }
+
+  public getDiagnostics(): PaystackKeyDiagnostics {
+    const { publicKey, secretKey, envMode } = this.getActiveKeyPair();
+    return {
+      hasPublicKey: Boolean(publicKey),
+      hasSecretKey: Boolean(secretKey),
+      publicKeyMode: this.classifyKey(publicKey, 'pk'),
+      secretKeyMode: this.classifyKey(secretKey, 'sk'),
+      envMode: envMode || 'auto',
+    };
   }
 
   public getMode(): PaystackMode {
-    const pub = this.getPublicKey();
-    const sec = this.getSecretKey();
-    if (!pub || !sec) return 'unconfigured';
+    const { publicKey, secretKey, envMode } = this.getActiveKeyPair();
+    if (!publicKey || !secretKey) return 'unconfigured';
 
-    const pubLive = pub.startsWith('pk_live_');
-    const secLive = sec.startsWith('sk_live_');
-    const pubTest = pub.startsWith('pk_test_');
-    const secTest = sec.startsWith('sk_test_');
+    const pubKind = this.classifyKey(publicKey, 'pk');
+    const secKind = this.classifyKey(secretKey, 'sk');
 
-    if ((pubLive && secTest) || (pubTest && secLive)) {
+    if (pubKind === 'invalid' || secKind === 'invalid') {
       return 'mismatch';
     }
 
-    const envMode = getCleanEnv('PAYSTACK_MODE').toLowerCase();
-    if (envMode === 'test') {
-      if (pubLive || secLive) return 'mismatch';
-      return pubTest && secTest ? 'test' : 'unconfigured';
-    }
-    if (envMode === 'live') {
-      if (pubTest || secTest) return 'mismatch';
-      return pubLive && secLive ? 'live' : 'unconfigured';
+    if (pubKind !== secKind) {
+      return 'mismatch';
     }
 
-    if (secLive && pubLive) return 'live';
-    if (secTest && pubTest) return 'test';
+    if (envMode === 'test') {
+      return pubKind === 'test' ? 'test' : 'mismatch';
+    }
+    if (envMode === 'live') {
+      return pubKind === 'live' ? 'live' : 'mismatch';
+    }
+
+    if (pubKind === 'live' && secKind === 'live') return 'live';
+    if (pubKind === 'test' && secKind === 'test') return 'test';
     return 'unconfigured';
+  }
+
+  public getConfigError(): string | null {
+    const mode = this.getMode();
+    if (mode === 'test' || mode === 'live') return null;
+
+    const diag = this.getDiagnostics();
+    if (mode === 'unconfigured') {
+      if (!diag.hasPublicKey && !diag.hasSecretKey) {
+        return 'Paystack payment credentials are not configured on the server. Set matching PAYSTACK_PUBLIC_KEY and PAYSTACK_SECRET_KEY (pk_test_/sk_test_ for Test Mode or pk_live_/sk_live_ for Live Mode).';
+      }
+      if (!diag.hasPublicKey) {
+        return 'PAYSTACK_PUBLIC_KEY is missing on the server. Add the matching public key for your configured Paystack mode.';
+      }
+      return 'PAYSTACK_SECRET_KEY is missing on the server. Add the matching secret key for your configured Paystack mode.';
+    }
+
+    if (diag.publicKeyMode === 'invalid' || diag.secretKeyMode === 'invalid') {
+      return 'Paystack key format is invalid. Public keys must start with pk_test_ or pk_live_, and secret keys must start with sk_test_ or sk_live_.';
+    }
+    if (diag.publicKeyMode !== diag.secretKeyMode) {
+      return `Paystack key mismatch detected: public key is ${diag.publicKeyMode} mode while secret key is ${diag.secretKeyMode} mode. Both keys must belong to the same mode.`;
+    }
+    if (diag.envMode === 'test' && diag.publicKeyMode === 'live') {
+      return 'Paystack mode conflict: PAYSTACK_MODE is set to "test", but live keys are configured. Provide matching pk_test_/sk_test_ keys or set PAYSTACK_MODE="live".';
+    }
+    if (diag.envMode === 'live' && diag.publicKeyMode === 'test') {
+      return 'Paystack mode conflict: PAYSTACK_MODE is set to "live", but test keys are configured. Provide matching pk_live_/sk_live_ keys or set PAYSTACK_MODE="test".';
+    }
+    return 'Payment configuration mismatch between Paystack keys and PAYSTACK_MODE.';
   }
 
   public isConfigured(): boolean {
@@ -125,12 +220,15 @@ class PaystackClient {
 
   public getPublicConfig() {
     const mode = this.getMode();
+    const configured = this.isConfigured();
     return {
-      configured: this.isConfigured(),
+      configured,
       mode,
-      publicKey: this.isConfigured() ? this.getPublicKey() : '',
+      publicKey: configured ? this.getPublicKey() : '',
       currency: this.getActiveTransactionCurrency(),
       testMode: mode !== 'live',
+      configError: this.getConfigError(),
+      diagnostics: this.getDiagnostics(),
     };
   }
 

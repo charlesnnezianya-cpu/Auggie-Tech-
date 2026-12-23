@@ -55,6 +55,7 @@ import {
   queueEmailTask,
   getAutomationStats,
   retryEmailTaskById,
+  isSmpConfigured,
 } from './automationEngine.js';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -1829,9 +1830,11 @@ export function createApiApp(): Express {
       if (!config.configured) {
         return res.status(503).json({
           error:
-            config.mode === 'mismatch'
+            config.configError ||
+            (config.mode === 'mismatch'
               ? 'Payment configuration mismatch between public/secret keys and PAYSTACK_MODE.'
-              : 'Paystack payment gateway is not configured on the server.',
+              : 'Paystack payment gateway is not configured on the server.'),
+          mode: config.mode,
         });
       }
 
@@ -2576,6 +2579,14 @@ export function createApiApp(): Express {
           emailTestRecipient: adminAlertEmail,
           paystackConfigured: paystackClient.isConfigured(),
           paystackMode: paystackClient.getMode(),
+          paystackConfigError: paystackClient.getConfigError(),
+          paystackDiagnostics: paystackClient.getDiagnostics(),
+          smtpConfigured: isSmpConfigured(),
+          emailDeliveryMode: emailStatus.configured
+            ? emailStatus.provider
+            : isSmpConfigured()
+              ? 'smtp'
+              : 'simulated',
         },
       });
     } catch (err: any) {
@@ -2665,6 +2676,38 @@ export function createApiApp(): Express {
     }
   });
 
+  app.post('/api/admin/pricing/confirm-ngn', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const confirm = body.confirm === true || body.ngnChargeConfirmed === true;
+      const rawAmount = Number(body.ngnPaymentAmount);
+
+      if (!confirm) {
+        return res.status(400).json({
+          error: 'Explicit confirmation (confirm: true) is required to activate the NGN Paystack charge amount.',
+        });
+      }
+      if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+        return res.status(400).json({
+          error: 'Enter an explicit NGN charge amount greater than zero before confirming.',
+        });
+      }
+
+      const updated = await updatePricingConfig({
+        ngnPaymentAmount: Math.round(rawAmount),
+        ngnChargeConfirmed: true,
+      });
+
+      return res.json({
+        confirmed: Boolean(updated.ngnChargeConfirmed && updated.ngnPaymentAmount > 0),
+        ngnPaymentAmount: updated.ngnPaymentAmount,
+        pricing: updated,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed confirming NGN charge amount.' });
+    }
+  });
+
   app.put('/api/admin/pricing', requireAdmin, async (req: Request, res: Response) => {
     try {
       const body = req.body || {};
@@ -2683,7 +2726,8 @@ export function createApiApp(): Express {
       if (body.originalDisplayPriceUsd !== undefined && (!Number.isFinite(parsedOriginalUsd) || parsedOriginalUsd <= 0)) {
         return res.status(400).json({ error: 'Original crossed-out price (USD) must be greater than zero.' });
       }
-      const wantsNgnConfirmed =
+      const currentPricing = await getPricingConfig();
+      let wantsNgnConfirmed =
         typeof body.ngnChargeConfirmed === 'boolean' ? body.ngnChargeConfirmed : undefined;
       if (wantsNgnConfirmed === true && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount <= 0)) {
         return res.status(400).json({
@@ -2692,6 +2736,15 @@ export function createApiApp(): Express {
       }
       if (body.ngnPaymentAmount !== undefined && (!Number.isFinite(parsedNgnAmount) || parsedNgnAmount < 0)) {
         return res.status(400).json({ error: 'Paystack payment amount (NGN) cannot be negative.' });
+      }
+      // Changing the NGN amount without explicitly re-confirming resets confirmation status
+      if (
+        body.ngnPaymentAmount !== undefined &&
+        Number.isFinite(parsedNgnAmount) &&
+        Math.round(parsedNgnAmount) !== Math.round(currentPricing.ngnPaymentAmount) &&
+        wantsNgnConfirmed === undefined
+      ) {
+        wantsNgnConfirmed = false;
       }
 
       if (body.syncNgnFromFx === true && Number.isFinite(parsedDisplayUsd) && parsedDisplayUsd > 0) {
@@ -3089,7 +3142,10 @@ export function createApiApp(): Express {
   app.get('/api/admin/automation/stats', requireAdmin, async (_req: Request, res: Response) => {
     try {
       const stats = await getAutomationStats();
-      return res.json(stats);
+      return res.json({
+        ...stats,
+        supabaseConfigured: isSupabaseAdminConfigured(),
+      });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Failed fetching automation stats.' });
     }

@@ -86,9 +86,10 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [quantity, setQuantity] = useState(1);
   const [currentScene, setCurrentScene] = useState(0);
 
-  // Automatic continuous scene progression without manual controls
+  // Automatic continuous scene progression without manual controls (paused when tab is hidden)
   useEffect(() => {
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setCurrentScene((prev) => (prev + 1) % CINEMATIC_FRAMES.length);
     }, 5500);
     return () => clearInterval(timer);
@@ -131,7 +132,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   return (
-    <section className="relative w-full min-h-[100dvh] bg-[#020617] flex flex-col justify-between overflow-hidden">
+    <section className="relative w-full min-h-[110dvh] sm:min-h-[100dvh] bg-[#020617] flex flex-col justify-between overflow-hidden">
       {/* Subtle Studio Blue Atmosphere */}
       <div
         className="absolute inset-0 pointer-events-none z-0 bg-[radial-gradient(ellipse_90%_55%_at_50%_50%,rgba(56,189,248,0.14),rgba(2,6,23,0)_72%)] studio-blue-sweep"
@@ -179,7 +180,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       </div>
 
       {/* Top-Left Product Heading */}
-      <div className="relative z-20 pt-[84px] sm:pt-[102px] lg:pt-[108px] px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full text-left pointer-events-none">
+      <div className="relative z-20 pt-[104px] sm:pt-[102px] lg:pt-[108px] px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full text-left pointer-events-none">
         <div className="max-w-full sm:max-w-2xl">
           <p className="text-xs font-semibold text-sky-300 mb-1.5 [text-shadow:0_2px_12px_rgba(2,6,23,0.9)]">
             Auggie Tech
@@ -198,7 +199,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       </div>
 
       {/* Bottom Purchasing Strip — Clean, Flat, Translucent Navy */}
-      <div className="relative z-20 pb-4 sm:pb-6 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
+      <div className="relative z-20 pb-10 sm:pb-6 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
         <div className="bg-[#0e192d]/90 backdrop-blur-md rounded-2xl px-4 py-3.5 sm:px-6 sm:py-4 shadow-xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 w-full max-w-full">
           {/* Price, Variant & Quantity */}
           <div className="flex flex-wrap items-center justify-between lg:justify-start gap-x-6 gap-y-3 min-w-0">

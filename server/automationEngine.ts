@@ -9,7 +9,13 @@ export type EmailTemplateId =
   | 'order_delivery'
   | 'password_recovery';
 
-export type EmailTaskStatus = 'pending' | 'processing' | 'sent' | 'failed' | 'retry_scheduled';
+export type EmailTaskStatus =
+  | 'pending'
+  | 'processing'
+  | 'sent'
+  | 'simulated'
+  | 'failed'
+  | 'retry_scheduled';
 
 export interface EmailTaskRecord {
   id: string;
@@ -70,26 +76,44 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
+function extractSenderEmail(fromAddress: string): string {
+  const match = fromAddress.match(/<([^<>]+)>/);
+  return (match ? match[1] : fromAddress).trim();
+}
+
+function isValidSenderEmail(fromAddress: string): boolean {
+  const email = extractSenderEmail(fromAddress);
+  if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(email)) return false;
+  const domain = (email.split('@')[1] || '').toLowerCase();
+  return !['yourdomain.com', 'your-domain.com', 'placeholder.com'].includes(domain);
+}
+
+export function getSmtpFromAddress(): string {
+  return cleanEnv('SMTP_FROM') || cleanEnv('EMAIL_FROM');
+}
+
 export function isSmpConfigured(): boolean {
   const host = cleanEnv('SMTP_HOST');
   const user = cleanEnv('SMTP_USER');
   const pass = cleanEnv('SMTP_PASS');
-  const from = cleanEnv('SMTP_FROM');
-  return Boolean(host && user && pass && from);
+  const from = getSmtpFromAddress();
+  return Boolean(host && user && pass && from && isValidSenderEmail(from));
 }
 
 export function getSmtpConfigSummary() {
   const host = cleanEnv('SMTP_HOST');
   const port = Number(cleanEnv('SMTP_PORT') || '587');
   const user = cleanEnv('SMTP_USER');
-  const from = cleanEnv('SMTP_FROM') || 'Auggie Tech <orders@auggietech.com>';
+  const from = getSmtpFromAddress();
   const configured = isSmpConfigured();
   return {
     configured,
     host: host || 'Not Configured',
-    port,
+    port: Number.isFinite(port) && port > 0 ? port : 587,
+    secure: cleanEnv('SMTP_SECURE') === 'true' || port === 465,
     user: user ? `${user.slice(0, 3)}****` : 'Not Configured',
-    fromAddress: from,
+    fromAddress: from || 'Not Configured',
+    deliveryMode: configured ? 'smtp' : 'simulated',
     mode: configured ? 'production_smtp' : 'zero_budget_dev_mailbox_simulation',
   };
 }
@@ -148,18 +172,22 @@ export async function getAutomationStats() {
   const totalEvents = logs.length;
   const totalQueued = tasks.filter((t) => t.status === 'pending' || t.status === 'retry_scheduled').length;
   const successfullyDelivered = tasks.filter((t) => t.status === 'sent').length;
+  const simulatedTasks = tasks.filter((t) => t.status === 'simulated').length;
   const pending = tasks.filter((t) => t.status === 'pending').length;
   const failed = tasks.filter((t) => t.status === 'failed').length;
   const simulatedCount = mailbox.filter((m) => m.status === 'simulated_not_delivered').length;
+  const smtpConfigured = isSmpConfigured();
 
   return {
     totalEvents,
     totalQueued,
     successfullyDelivered,
+    simulatedTasks,
     pending,
     failed,
     simulatedCount,
-    smtpConfigured: isSmpConfigured(),
+    deliveryMode: smtpConfigured ? 'smtp' : 'simulated',
+    smtpConfigured,
     smtpSummary: getSmtpConfigSummary(),
     recentLogs: logs.slice(0, 30),
     recentTasks: tasks.slice(0, 30),
@@ -662,10 +690,33 @@ export async function queueEmailTask(
     return null;
   }
 
-  // Duplicate prevention check: if order_ref is provided, check if confirmation task was already queued/sent
+  // Duplicate prevention check: prevent re-queuing confirmation emails that were already queued, simulated, or sent
   if (orderRef && (templateId === 'order_confirmation' || templateId === 'payment_confirmation')) {
-    const alreadySent = await hasNotificationBeenSent(orderRef, 'order_confirmed');
-    if (alreadySent) {
+    const cleanRef = orderRef.trim().toUpperCase();
+    const alreadySent = await hasNotificationBeenSent(cleanRef, 'order_confirmed');
+    const alreadyQueuedLocally = inMemoryEmailTasks.some(
+      (t) =>
+        (t.order_ref || '').trim().toUpperCase() === cleanRef &&
+        (t.template_id === 'order_confirmation' || t.template_id === 'payment_confirmation') &&
+        t.status !== 'failed'
+    );
+    let alreadyQueuedInDb = false;
+    if (!alreadySent && !alreadyQueuedLocally) {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        try {
+          const { data } = await sb
+            .from('email_tasks')
+            .select('id, status')
+            .eq('order_ref', cleanRef)
+            .in('template_id', ['order_confirmation', 'payment_confirmation'])
+            .neq('status', 'failed')
+            .limit(1);
+          alreadyQueuedInDb = Boolean(Array.isArray(data) && data.length > 0);
+        } catch {}
+      }
+    }
+    if (alreadySent || alreadyQueuedLocally || alreadyQueuedInDb) {
       await logAutomationEvent('email_duplicate_prevented', `Duplicate email task prevented for order ${orderRef} (${templateId})`, orderRef, 'success');
       return null;
     }
@@ -728,7 +779,7 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
       const port = Number(cleanEnv('SMTP_PORT') || '587');
       const user = cleanEnv('SMTP_USER');
       const pass = cleanEnv('SMTP_PASS');
-      const from = cleanEnv('SMTP_FROM') || 'Auggie Tech <orders@auggietech.com>';
+      const from = getSmtpFromAddress();
       const secure = cleanEnv('SMTP_SECURE') === 'true' || port === 465;
 
       const transporter = nodemailer.createTransport({
@@ -796,19 +847,22 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
       await logAutomationEvent('email_sent_smtp', `Successfully delivered email task ${task.id} via SMTP to ${task.recipient}`, task.order_ref, 'success');
       return true;
     } else {
-      // Zero-budget development mode simulation: store in dev mailbox clearly labeled simulated
-      task.status = 'sent';
-      task.sent_at = new Date().toISOString();
+      // Zero-budget development mode simulation: store in dev mailbox clearly labeled simulated (NOT real delivery)
+      const nowIso = new Date().toISOString();
+      task.status = 'simulated';
+      task.sent_at = null;
       task.last_error = null;
+      task.updated_at = nowIso;
+      task.payload = { ...task.payload, deliveryMode: 'simulated' };
 
       if (sb) {
         try {
           await sb
             .from('email_tasks')
             .update({
-              status: 'sent',
+              status: 'simulated',
               attempt_count: task.attempt_count,
-              sent_at: task.sent_at,
+              sent_at: null,
               updated_at: task.updated_at,
             })
             .eq('id', task.id);
@@ -824,7 +878,7 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
         html_content: html,
         text_content: text,
         status: 'simulated_not_delivered',
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
       };
       if (sb) {
         try {
@@ -839,12 +893,13 @@ export async function processEmailTaskRecord(task: EmailTaskRecord): Promise<boo
           event_type: 'order_confirmed',
           recipient_email: task.recipient,
           provider: 'dev_mailbox_simulation',
-          status: 'sent',
-          sent_at: task.sent_at,
+          status: 'skipped_not_configured',
+          error_message: 'Simulated in dev mailbox (SMTP not configured — no real email delivered)',
+          sent_at: nowIso,
         });
       }
 
-      await logAutomationEvent('email_simulated_dev_mailbox', `[SIMULATED DEV MAILBOX] Task ${task.id} stored for ${task.recipient} (No real outbound email sent)`, task.order_ref, 'success');
+      await logAutomationEvent('email_simulated_dev_mailbox', `[SIMULATED DEV MAILBOX] Task ${task.id} stored for ${task.recipient} (No real outbound email sent)`, task.order_ref, 'warning');
       return true;
     }
   } catch (err: any) {

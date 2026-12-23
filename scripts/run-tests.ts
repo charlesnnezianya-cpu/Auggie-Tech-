@@ -27,6 +27,10 @@ const LOCAL_STATE_PATH = path.join(os.tmpdir(), 'auggie_tech_store_state.json');
 const ENV_KEYS = [
   'PAYSTACK_PUBLIC_KEY',
   'PAYSTACK_SECRET_KEY',
+  'PAYSTACK_TEST_PUBLIC_KEY',
+  'PAYSTACK_TEST_SECRET_KEY',
+  'PAYSTACK_LIVE_PUBLIC_KEY',
+  'PAYSTACK_LIVE_SECRET_KEY',
   'PAYSTACK_MODE',
   'ADMIN_PASSWORD',
   'ADMIN_TOKEN_SECRET',
@@ -35,6 +39,15 @@ const ENV_KEYS = [
   'EMAIL_FROM',
   'RESEND_API_KEY',
   'SUPPORT_EMAIL',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'SMTP_USER',
+  'SMTP_PASS',
+  'SMTP_SECURE',
+  'SMTP_FROM',
+  'SUPABASE_URL',
+  'VITE_SUPABASE_URL',
+  'SUPABASE_SERVICE_ROLE_KEY',
 ] as const;
 
 let priorEnv: Record<string, string | undefined> = {};
@@ -617,10 +630,11 @@ test('Local automation engine, email queue, templates, dev mailbox, and admin au
     amountPaid: '120,500 NGN',
   });
   assert.ok(task !== null);
-  assert.equal(task?.status, 'sent'); // processes immediately in zero-budget dev simulation mode
+  assert.equal(task?.status, 'simulated'); // simulated in dev mailbox — strictly distinct from real SMTP delivery
+  assert.equal(task?.sent_at, null);
   assert.equal(task?.subject, 'Thank You for Your Order! — Auggie Tech');
 
-  // 7. Duplicate email prevention check
+  // 7. Duplicate email prevention check (also blocks duplicate simulated confirmation emails)
   const dupTask = await queueEmailTask('order_confirmation', 'ada@example.com', 'AUG-AUTO01', {
     customerName: 'Ada Lovelace',
     orderNumber: 'AUG-AUTO01',
@@ -628,7 +642,7 @@ test('Local automation engine, email queue, templates, dev mailbox, and admin au
   });
   assert.equal(dupTask, null);
 
-  // 8. Admin automation stats API route
+  // 8. Admin automation stats API route clearly distinguishes simulated vs actually delivered
   const loginRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -643,6 +657,225 @@ test('Local automation engine, email queue, templates, dev mailbox, and admin au
   const statsData: any = await statsRes.json();
   assert.ok(typeof statsData.totalEvents === 'number');
   assert.ok(Array.isArray(statsData.recentMailbox));
-  assert.equal(statsData.smtpConfigured, false); // No SMTP env vars in test environment -> dev mailbox simulation mode active
+  assert.equal(statsData.smtpConfigured, false);
+  assert.equal(statsData.deliveryMode, 'simulated');
+  assert.equal(statsData.successfullyDelivered, 0);
+  assert.ok(statsData.simulatedTasks >= 1);
+  assert.ok(statsData.simulatedCount >= 1);
+  assert.equal(statsData.supabaseConfigured, false);
+});
+
+test('Production configuration checks: Paystack missing/mismatch/test, NGN confirm endpoint, SMTP fallback, and optional Supabase', async () => {
+  const { isSmpConfigured, getSmtpConfigSummary } = await import('../server/automationEngine.js');
+  const { checkSupabaseHealth, verifySupabaseConnectionOrThrow } = await import('../server/store.js');
+
+  const snapshotKeys = [
+    'PAYSTACK_PUBLIC_KEY',
+    'PAYSTACK_SECRET_KEY',
+    'PAYSTACK_TEST_PUBLIC_KEY',
+    'PAYSTACK_TEST_SECRET_KEY',
+    'PAYSTACK_LIVE_PUBLIC_KEY',
+    'PAYSTACK_LIVE_SECRET_KEY',
+    'PAYSTACK_MODE',
+    'SMTP_HOST',
+    'SMTP_PORT',
+    'SMTP_USER',
+    'SMTP_PASS',
+    'SMTP_FROM',
+    'EMAIL_FROM',
+    'SUPABASE_URL',
+    'VITE_SUPABASE_URL',
+    'SUPABASE_SERVICE_ROLE_KEY',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of snapshotKeys) saved[k] = process.env[k];
+
+  try {
+    // A. Missing Paystack credentials
+    delete process.env.PAYSTACK_PUBLIC_KEY;
+    delete process.env.PAYSTACK_SECRET_KEY;
+    delete process.env.PAYSTACK_TEST_PUBLIC_KEY;
+    delete process.env.PAYSTACK_TEST_SECRET_KEY;
+    delete process.env.PAYSTACK_MODE;
+
+    const missingRes = await fetch(`${baseUrl}/api/payments/paystack/config`);
+    assert.equal(missingRes.status, 200);
+    const missingCfg: any = await missingRes.json();
+    assert.equal(missingCfg.configured, false);
+    assert.equal(missingCfg.mode, 'unconfigured');
+    assert.equal(missingCfg.publicKey, '');
+    assert.match(missingCfg.configError || '', /not configured/i);
+
+    const initMissing = await fetch(`${baseUrl}/api/payments/paystack/initialize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(initMissing.status, 503);
+    const initMissingBody: any = await initMissing.json();
+    assert.equal(initMissingBody.mode, 'unconfigured');
+    assert.match(initMissingBody.error || '', /not configured/i);
+
+    // B. Mismatched Paystack keys (never expose secret or key value!)
+    process.env.PAYSTACK_PUBLIC_KEY = 'pk_test_synthetic_pub';
+    process.env.PAYSTACK_SECRET_KEY = 'sk_live_synthetic_should_never_leak';
+    process.env.PAYSTACK_MODE = 'test';
+    const mismatchRes = await fetch(`${baseUrl}/api/payments/paystack/config`);
+    const mismatchText = await mismatchRes.text();
+    const mismatchCfg: any = JSON.parse(mismatchText);
+    assert.equal(mismatchCfg.configured, false);
+    assert.equal(mismatchCfg.mode, 'mismatch');
+    assert.equal(mismatchCfg.publicKey, '');
+    assert.match(mismatchCfg.configError || '', /mismatch/i);
+    assert.ok(!mismatchText.includes('sk_live_synthetic_should_never_leak'));
+    assert.ok(!mismatchText.includes('pk_test_synthetic_pub'));
+
+    const initMismatch = await fetch(`${baseUrl}/api/payments/paystack/initialize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(initMismatch.status, 503);
+    const initMismatchBody: any = await initMismatch.json();
+    assert.equal(initMismatchBody.mode, 'mismatch');
+
+    // C. Valid mode-specific Paystack test keys (PAYSTACK_TEST_*)
+    delete process.env.PAYSTACK_PUBLIC_KEY;
+    delete process.env.PAYSTACK_SECRET_KEY;
+    process.env.PAYSTACK_MODE = 'test';
+    process.env.PAYSTACK_TEST_PUBLIC_KEY = 'pk_test_dedicated_test_pub';
+    process.env.PAYSTACK_TEST_SECRET_KEY = 'sk_test_dedicated_secret_never_leak';
+    const testRes = await fetch(`${baseUrl}/api/payments/paystack/config`);
+    const testText = await testRes.text();
+    const testCfg: any = JSON.parse(testText);
+    assert.equal(testCfg.configured, true);
+    assert.equal(testCfg.mode, 'test');
+    assert.equal(testCfg.testMode, true);
+    assert.equal(testCfg.currency, 'NGN');
+    assert.equal(testCfg.configError, null);
+    assert.equal(testCfg.publicKey, 'pk_test_dedicated_test_pub');
+    assert.ok(!testText.includes('sk_test_dedicated_secret_never_leak'));
+
+    // C2. When both LIVE and TEST key pairs exist and PAYSTACK_MODE is unset, LIVE mode is the default
+    delete process.env.PAYSTACK_MODE;
+    process.env.PAYSTACK_LIVE_PUBLIC_KEY = 'pk_live_default_live_pub';
+    process.env.PAYSTACK_LIVE_SECRET_KEY = 'sk_live_default_secret_never_leak';
+    const defaultLiveRes = await fetch(`${baseUrl}/api/payments/paystack/config`);
+    const defaultLiveText = await defaultLiveRes.text();
+    const defaultLiveCfg: any = JSON.parse(defaultLiveText);
+    assert.equal(defaultLiveCfg.configured, true);
+    assert.equal(defaultLiveCfg.mode, 'live');
+    assert.equal(defaultLiveCfg.testMode, false);
+    assert.equal(defaultLiveCfg.publicKey, 'pk_live_default_live_pub');
+    assert.ok(!defaultLiveText.includes('sk_live_default_secret_never_leak'));
+    assert.ok(!defaultLiveText.includes('pk_test_dedicated_test_pub'));
+    delete process.env.PAYSTACK_LIVE_PUBLIC_KEY;
+    delete process.env.PAYSTACK_LIVE_SECRET_KEY;
+
+    // D. Dedicated admin NGN confirmation endpoint & public reflection
+    const loginRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    });
+    const { token }: any = await loginRes.json();
+
+    // Unauthenticated rejected
+    const unauthConfirm = await fetch(`${baseUrl}/api/admin/pricing/confirm-ngn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ngnPaymentAmount: 120500, confirm: true }),
+    });
+    assert.equal(unauthConfirm.status, 401);
+
+    // Reject missing confirmation flag or zero amount
+    const noFlagRes = await fetch(`${baseUrl}/api/admin/pricing/confirm-ngn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ngnPaymentAmount: 120500, confirm: false }),
+    });
+    assert.equal(noFlagRes.status, 400);
+
+    const zeroRes = await fetch(`${baseUrl}/api/admin/pricing/confirm-ngn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ngnPaymentAmount: 0, confirm: true }),
+    });
+    assert.equal(zeroRes.status, 400);
+
+    // Confirm explicit amount
+    const okConfirm = await fetch(`${baseUrl}/api/admin/pricing/confirm-ngn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ngnPaymentAmount: 125000, confirm: true }),
+    });
+    assert.equal(okConfirm.status, 200);
+    const okConfirmBody: any = await okConfirm.json();
+    assert.equal(okConfirmBody.confirmed, true);
+    assert.equal(okConfirmBody.ngnPaymentAmount, 125000);
+
+    const pubAfterConfirm: any = await (await fetch(`${baseUrl}/api/pricing/public`)).json();
+    assert.equal(pubAfterConfirm.pricing.ngnPaymentAmount, 125000);
+    assert.equal(pubAfterConfirm.pricing.ngnChargeConfirmed, true);
+
+    // Changing NGN amount via PUT without explicit re-confirmation resets ngnChargeConfirmed to false
+    const changedRes = await fetch(`${baseUrl}/api/admin/pricing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ngnPaymentAmount: 130000 }),
+    });
+    assert.equal(changedRes.status, 200);
+    const changedData: any = await changedRes.json();
+    assert.equal(changedData.pricing.ngnPaymentAmount, 130000);
+    assert.equal(changedData.pricing.ngnChargeConfirmed, false);
+
+    const pubAfterChange: any = await (await fetch(`${baseUrl}/api/pricing/public`)).json();
+    assert.equal(pubAfterChange.pricing.ngnPaymentAmount, 130000);
+    assert.equal(pubAfterChange.pricing.ngnChargeConfirmed, false);
+
+    // E. SMTP accepts EMAIL_FROM fallback, rejects placeholder domain, and never leaks SMTP_PASS
+    delete process.env.SMTP_FROM;
+    process.env.SMTP_HOST = 'smtp.example.org';
+    process.env.SMTP_PORT = '587';
+    process.env.SMTP_USER = 'mailer@example.org';
+    process.env.SMTP_PASS = 'super_secret_smtp_password_999';
+    process.env.EMAIL_FROM = 'Auggie Tech <orders@yourdomain.com>';
+    assert.equal(isSmpConfigured(), false); // placeholder domain rejected
+
+    process.env.EMAIL_FROM = 'Auggie Tech <orders@auggieshop.example>';
+    assert.equal(isSmpConfigured(), true);
+    const smtpSummary = getSmtpConfigSummary();
+    assert.equal(smtpSummary.configured, true);
+    assert.equal(smtpSummary.deliveryMode, 'smtp');
+    assert.ok(!JSON.stringify(smtpSummary).includes('super_secret_smtp_password_999'));
+
+    // F. Missing optional Supabase credentials never throw or crash
+    delete process.env.SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    await assert.doesNotReject(async () => {
+      await verifySupabaseConnectionOrThrow();
+    });
+    const sbHealth = await checkSupabaseHealth();
+    assert.equal(sbHealth.configured, false);
+    assert.equal(sbHealth.authError, false);
+
+    // Invalid anon/publishable key is detected safely without crashing startup or leaking key
+    process.env.SUPABASE_URL = 'https://example-proj.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_publishable_wrong_anon_key_value';
+    await assert.rejects(
+      async () => {
+        await verifySupabaseConnectionOrThrow();
+      },
+      (err: Error) =>
+        /public\/anon key/i.test(err.message) &&
+        !err.message.includes('sb_publishable_wrong_anon_key_value')
+    );
+  } finally {
+    for (const k of snapshotKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
 });
 

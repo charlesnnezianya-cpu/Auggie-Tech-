@@ -58,10 +58,12 @@ interface CheckoutModalProps {
 }
 
 interface PaystackPublicConfig {
+  loaded: boolean;
   configured: boolean;
   mode: 'test' | 'live' | 'unconfigured' | 'mismatch';
   currency: SupportedCurrency;
   testMode: boolean;
+  configError?: string | null;
 }
 
 function generateIdempotencyKey(): string {
@@ -111,10 +113,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [loadingShipping, setLoadingShipping] = useState(false);
 
   const [paystackConfig, setPaystackConfig] = useState<PaystackPublicConfig>({
+    loaded: false,
     configured: false,
     mode: 'unconfigured',
     currency: 'NGN',
-    testMode: true,
+    testMode: false,
+    configError: null,
   });
 
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
@@ -135,7 +139,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [paymentReference, setPaymentReference] = useState('');
   const [confirmedTotalNgn, setConfirmedTotalNgn] = useState<number>(0);
   const [confirmedCurrency, setConfirmedCurrency] = useState<SupportedCurrency>('NGN');
-  const [confirmedMode, setConfirmedMode] = useState<'test' | 'live'>('test');
+  const [confirmedMode, setConfirmedMode] = useState<'test' | 'live'>('live');
   const [emailConfirmationSent, setEmailConfirmationSent] = useState<boolean>(false);
 
   const isBusy = paymentPhase !== 'idle';
@@ -163,16 +167,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setStatusNotice('');
     setPaymentPhase('idle');
 
+    let cancelled = false;
+    setPaystackConfig((prev) => ({ ...prev, loaded: false }));
     safeFetchJson<any>('/api/payments/paystack/config').then(({ ok, data }) => {
+      if (cancelled) return;
       if (ok && data) {
         setPaystackConfig({
+          loaded: true,
           configured: Boolean(data.configured),
           mode: data.mode || 'unconfigured',
           currency: (data.currency || 'NGN') as SupportedCurrency,
-          testMode: Boolean(data.testMode ?? true),
+          testMode: Boolean(data.testMode ?? false),
+          configError: typeof data.configError === 'string' ? data.configError : null,
         });
+      } else {
+        setPaystackConfig((prev) => ({ ...prev, loaded: true }));
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   // Fetch shipping options & estimated delivery times for Nigeria and worldwide destinations
@@ -351,6 +365,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
     if (exceedsVariantStock) {
       setErrorMsg('Requested quantity exceeds available stock.');
+      return;
+    }
+
+    if (!paystackConfig.configured) {
+      setErrorMsg(
+        paystackConfig.configError ||
+          (paystackConfig.mode === 'mismatch'
+            ? 'Payment gateway configuration mismatch. Please contact store support.'
+            : 'Payment gateway is not currently configured. Please contact store support.')
+      );
       return;
     }
 
@@ -574,6 +598,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
             )}
 
+            {paystackConfig.loaded && !paystackConfig.configured && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+                <div>
+                  <p className="font-semibold text-rose-100">
+                    {paystackConfig.mode === 'mismatch'
+                      ? 'Payment configuration mismatch'
+                      : 'Payment gateway unavailable'}
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">
+                    {paystackConfig.configError ||
+                      'Checkout payments are currently unavailable because Paystack credentials are missing or mismatched on the server.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {errorMsg && (
               <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-400/25 text-rose-200 text-xs flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
@@ -752,7 +793,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                           return (
                             <label
                               key={opt.shippingOptionId}
-                              onClick={() => setSelectedShippingIdx(originalIdx)}
                               className={`flex items-start justify-between gap-3 px-3 py-2.5 rounded-lg text-xs cursor-pointer transition-colors ${
                                 isSelected
                                   ? 'bg-sky-500/15 ring-1 ring-sky-400/70 text-white'
@@ -857,6 +897,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   type="submit"
                   disabled={
                     isBusy ||
+                    !paystackConfig.loaded ||
+                    !paystackConfig.configured ||
                     !txPriceConfigured ||
                     !displayPriceConfigured ||
                     variantOutOfStock ||
@@ -868,6 +910,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Starting Paystack...</span>
+                    </>
+                  ) : !paystackConfig.loaded ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Checking payment...</span>
+                    </>
+                  ) : !paystackConfig.configured ? (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      <span>Payment unavailable</span>
                     </>
                   ) : variantOutOfStock ? (
                     <>
@@ -890,7 +942,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>
-                    Secured by Paystack{paystackConfig.testMode ? ' (Test mode)' : ''} · Order created after verification
+                    Secured by Paystack
+                    {paystackConfig.configured && paystackConfig.testMode ? ' (Test mode)' : ''} · Order created after verification
                   </span>
                 </p>
               </div>

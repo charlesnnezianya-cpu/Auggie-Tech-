@@ -211,6 +211,18 @@ input, textarea, select {
   }
 }
 
+/* Mobile-only vertical breathing room inside the slightly taller hero section */
+@media (max-width: 639px) and (orientation: portrait) {
+  .fd308-hero-stage {
+    padding-top: 6rem;
+    padding-bottom: 12.25rem;
+  }
+
+  .fd308-hero-img {
+    max-height: 62dvh;
+  }
+}
+
 .studio-blue-sweep {
   animation: studioBlueSweep 11s ease-in-out infinite;
 }

@@ -247,7 +247,7 @@ export const TrackOrderPage: React.FC<TrackOrderPageProps> = ({
                 </span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="text-slate-200 font-medium capitalize">
-                  {trackedOrder.status.replace('_', ' ')}
+                  {trackedOrder.status.replace(/_/g, ' ')}
                 </span>
                 <button
                   type="button"
