@@ -15,12 +15,17 @@ import {
 } from '../types';
 import {
   computeDiscountPercent,
-  formatNgn,
   formatUsd,
   getDisplayPriceUsd,
-  getNgnPaymentAmount,
   getOriginalDisplayPriceUsd,
 } from '../lib/currency';
+import {
+  VERIFIED_GALLERY_IMAGES,
+  VERIFIED_LOCAL_FALLBACKS,
+  VERIFIED_PRODUCT_IMAGES,
+  handleProductImageError,
+  isValidImageUrl,
+} from '../data/productData';
 
 interface FeaturesPageProps {
   product: Product;
@@ -33,13 +38,7 @@ interface FeaturesPageProps {
   onOrderNow: () => void;
 }
 
-const FALLBACK_GALLERY = [
-  '/src/assets/images/cjyd_feature_main.jpg',
-  '/src/assets/images/cjyd_feature_arcade.jpg',
-  '/src/assets/images/cjyd_feature_kit.jpg',
-  '/src/assets/images/cjyd_feature_colors.jpeg',
-  '/src/assets/images/cjyd_feature_alt.jpg',
-];
+const FALLBACK_GALLERY = [...VERIFIED_GALLERY_IMAGES];
 
 export const FeaturesPage: React.FC<FeaturesPageProps> = ({
   product,
@@ -53,9 +52,7 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
 }) => {
   const unitDisplayUsd = getDisplayPriceUsd(pricing);
   const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
-  const unitNgnAmount = getNgnPaymentAmount(pricing);
   const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
-  const priceConfigured = unitDisplayUsd > 0;
   const displayPrice = formatUsd(unitDisplayUsd);
   const originalPrice = formatUsd(unitOriginalUsd);
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
@@ -63,8 +60,12 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
     cjProduct && activeVariant && (!activeVariant.inStock || activeVariant.stock <= 0)
   );
 
-  const galleryImages =
-    cjProduct && cjProduct.images.length > 0 ? cjProduct.images : FALLBACK_GALLERY;
+  const validLiveImages = (cjProduct?.images || []).filter(isValidImageUrl);
+  const galleryImages = validLiveImages.length > 0 ? validLiveImages : FALLBACK_GALLERY;
+  const heroShowcaseImage =
+    (activeVariant?.image && isValidImageUrl(activeVariant.image) ? activeVariant.image : null) ||
+    validLiveImages.find((url) => url === VERIFIED_PRODUCT_IMAGES.main) ||
+    VERIFIED_PRODUCT_IMAGES.main;
 
   const mergedSpecs = [
     ...(cjProduct?.specs || []).filter((s) => !/sku|cj/i.test(s.label)),
@@ -129,9 +130,10 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
         <figure className="mb-14 sm:mb-16">
           <div className="aspect-[16/10] w-full overflow-hidden bg-white rounded-2xl flex items-center justify-center p-3 sm:p-6">
             <img
-              src="/src/assets/images/cjyd_feature_main.jpg"
+              src={heroShowcaseImage}
               alt="Auggie Tech Children's Laser Battle Gun & Projection Toy Set Overview"
               referrerPolicy="no-referrer"
+              onError={(e) => handleProductImageError(e, VERIFIED_LOCAL_FALLBACKS.main)}
               className="w-full h-full object-contain object-center"
             />
           </div>
@@ -167,12 +169,8 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                       <img
                         src={variant.image}
                         alt={variant.variantKey}
-                        onError={(e) => {
-                          const fallback = '/src/assets/images/cjyd_feature_main.jpg';
-                          if (e.currentTarget.getAttribute('src') !== fallback) {
-                            e.currentTarget.src = fallback;
-                          }
-                        }}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => handleProductImageError(e, VERIFIED_LOCAL_FALLBACKS.main)}
                         className="w-12 h-12 rounded-lg object-cover bg-white shrink-0"
                       />
                     )}
@@ -239,10 +237,12 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                     alt={`${cjProduct?.name || product.name} View ${i + 1}`}
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const parent = e.currentTarget.parentElement;
-                      if (parent) parent.style.display = 'none';
-                    }}
+                    onError={(e) =>
+                      handleProductImageError(e, undefined, (img) => {
+                        const parent = img.parentElement;
+                        if (parent) parent.style.display = 'none';
+                      })
+                    }
                     className="w-full h-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
                   />
                 </div>
@@ -278,9 +278,10 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
           </div>
           <div className="bg-white rounded-2xl overflow-hidden p-3 flex items-center justify-center aspect-[4/3]">
             <img
-              src="/src/assets/images/cjyd_feature_arcade.jpg"
+              src={VERIFIED_PRODUCT_IMAGES.arcade}
               alt="Laser Tag Projecting Game Arcade Features & Modes"
               referrerPolicy="no-referrer"
+              onError={(e) => handleProductImageError(e, VERIFIED_LOCAL_FALLBACKS.arcade)}
               className="w-full h-full object-contain"
             />
           </div>

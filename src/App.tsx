@@ -30,7 +30,6 @@ export default function App() {
   const currency: SupportedCurrency = 'USD';
   const [cjProduct, setCjProduct] = useState<CJProductPublic | null>(null);
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
-  const [storeSyncError, setStoreSyncError] = useState(false);
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [orderQuantity, setOrderQuantity] = useState(1);
@@ -108,7 +107,6 @@ export default function App() {
   // Load customer-safe storefront product details & public pricing settings
   const refreshPublicStorefront = async () => {
     try {
-      setStoreSyncError(false);
       const [prodRes, priceRes] = await Promise.all([
         safeFetchJson<any>('/api/store/product'),
         safeFetchJson<any>('/api/pricing/public'),
@@ -125,13 +123,8 @@ export default function App() {
       if (priceRes.ok && priceRes.data?.storeInfo) {
         setStoreInfo(priceRes.data.storeInfo);
       }
-
-      if (!prodRes.ok && !priceRes.ok) {
-        setStoreSyncError(true);
-      }
     } catch (err) {
       console.warn('Storefront sync notice:', err);
-      setStoreSyncError(true);
     }
   };
 
@@ -182,10 +175,10 @@ export default function App() {
         {paymentBanner && (
           <div className="fixed top-20 inset-x-4 z-40 max-w-xl mx-auto">
             <div
-              className={`px-4 py-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md shadow-lg ${
+              className={`px-4 py-3 rounded-xl text-xs font-medium flex flex-wrap items-center justify-between gap-3 backdrop-blur-md shadow-lg ${
                 paymentBanner.type === 'success'
-                  ? 'bg-[#0c2726]/95 border-emerald-400/35 text-emerald-100'
-                  : 'bg-[#2a121b]/95 border-rose-400/35 text-rose-100'
+                  ? 'bg-[#0c2726]/95 text-emerald-100'
+                  : 'bg-[#2a121b]/95 text-rose-100'
               }`}
             >
               <span className="flex-1 min-w-[200px] leading-relaxed">{paymentBanner.text}</span>
@@ -208,21 +201,6 @@ export default function App() {
                   Dismiss
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {storeSyncError && !paymentBanner && (
-          <div className="fixed bottom-4 right-4 z-40 max-w-sm">
-            <div className="px-4 py-2.5 rounded-xl bg-[#111d33]/95 border border-amber-400/30 text-amber-100 text-xs shadow-lg flex items-center gap-3 backdrop-blur-md">
-              <span>Live catalog sync unavailable.</span>
-              <button
-                type="button"
-                onClick={refreshPublicStorefront}
-                className="px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 text-amber-100 font-semibold transition-colors shrink-0"
-              >
-                Retry
-              </button>
             </div>
           </div>
         )}

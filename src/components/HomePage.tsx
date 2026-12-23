@@ -12,6 +12,11 @@ import {
   getDisplayPriceUsd,
   getOriginalDisplayPriceUsd,
 } from '../lib/currency';
+import {
+  VERIFIED_LOCAL_FALLBACKS,
+  VERIFIED_PRODUCT_IMAGES,
+  handleProductImageError,
+} from '../data/productData';
 
 interface HomePageProps {
   product: Product;
@@ -27,6 +32,7 @@ interface HomePageProps {
 interface CinematicFrame {
   subtitle: string;
   image: string;
+  fallbackImage: string;
   motionClass: string;
   objectPos: string;
 }
@@ -34,31 +40,36 @@ interface CinematicFrame {
 const CINEMATIC_FRAMES: CinematicFrame[] = [
   {
     subtitle: 'Two-player Red & Blue infrared laser battle blasters with projection arcade base',
-    image: '/src/assets/images/cjyd_hero_1_overview.jpg',
+    image: VERIFIED_PRODUCT_IMAGES.main,
+    fallbackImage: VERIFIED_LOCAL_FALLBACKS.main,
     motionClass: 'fd308-motion-0',
     objectPos: 'object-[50%_50%]',
   },
   {
     subtitle: 'Interactive projection arcade featuring 4 interchangeable target slides & LED scoring',
-    image: '/src/assets/images/cjyd_hero_2_arcade.jpg',
+    image: VERIFIED_PRODUCT_IMAGES.arcade,
+    fallbackImage: VERIFIED_LOCAL_FALLBACKS.arcade,
     motionClass: 'fd308-motion-1',
     objectPos: 'object-[50%_50%]',
   },
   {
     subtitle: 'Simulated infrared laser blasters with 6-shot capacity and digital sound effects',
-    image: '/src/assets/images/cjyd_hero_3_blasters.jpg',
+    image: VERIFIED_PRODUCT_IMAGES.blasters,
+    fallbackImage: VERIFIED_LOCAL_FALLBACKS.blasters,
     motionClass: 'fd308-motion-2',
     objectPos: 'object-[50%_50%]',
   },
   {
     subtitle: 'Rotatable front projection lens engineered for sharp targets in indoor play',
-    image: '/src/assets/images/cjyd_hero_4_projector.jpg',
+    image: VERIFIED_PRODUCT_IMAGES.kit,
+    fallbackImage: VERIFIED_LOCAL_FALLBACKS.kit,
     motionClass: 'fd308-motion-3',
     objectPos: 'object-[50%_50%]',
   },
   {
     subtitle: 'Builds hand-eye coordination, visual perception, and teamwork for ages 7–14',
-    image: '/src/assets/images/cjyd_hero_5_playset.jpg',
+    image: VERIFIED_PRODUCT_IMAGES.colors,
+    fallbackImage: VERIFIED_LOCAL_FALLBACKS.colors,
     motionClass: 'fd308-motion-4',
     objectPos: 'object-[50%_50%]',
   },
@@ -88,6 +99,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     const nextIndex = (currentScene + 1) % CINEMATIC_FRAMES.length;
     const img = new Image();
     img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
     img.src = CINEMATIC_FRAMES[nextIndex].image;
   }, [currentScene]);
 
@@ -95,7 +107,6 @@ export const HomePage: React.FC<HomePageProps> = ({
   const unitDisplayUsd = getDisplayPriceUsd(pricing);
   const unitOriginalUsd = getOriginalDisplayPriceUsd(pricing);
   const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
-  const priceConfigured = unitDisplayUsd > 0;
   const totalDisplayUsd = Number((unitDisplayUsd * quantity).toFixed(2));
   const totalOriginalUsd = Number((unitOriginalUsd * quantity).toFixed(2));
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
@@ -150,6 +161,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 loading={idx === 0 ? 'eager' : 'lazy'}
                 decoding="async"
                 referrerPolicy="no-referrer"
+                onError={(e) => handleProductImageError(e, frame.fallbackImage)}
                 className={`fd308-hero-img w-full h-full object-cover ${frame.objectPos} select-none ${
                   isActive ? frame.motionClass : ''
                 }`}

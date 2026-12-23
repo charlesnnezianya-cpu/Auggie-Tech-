@@ -2689,10 +2689,12 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onExitAdmin 
                                 <img
                                   src={v.image}
                                   alt={v.variantKey}
+                                  referrerPolicy="no-referrer"
                                   onError={(e) => {
-                                    const fallback = '/src/assets/images/cjyd_feature_main.jpg';
-                                    if (e.currentTarget.getAttribute('src') !== fallback) {
-                                      e.currentTarget.src = fallback;
+                                    const img = e.currentTarget;
+                                    if (!img.dataset.fallbackApplied) {
+                                      img.dataset.fallbackApplied = '1';
+                                      img.src = '/images/cjyd_main.jpg';
                                     }
                                   }}
                                   className="w-11 h-11 rounded-lg object-cover border border-slate-800 shrink-0"

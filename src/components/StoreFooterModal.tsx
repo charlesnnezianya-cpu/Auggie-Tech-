@@ -103,7 +103,7 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="store-policy-modal-title"
-            className="bg-[#0e192d] border border-white/12 rounded-2xl max-w-lg w-full p-6 text-slate-100 shadow-2xl space-y-4"
+            className="bg-[#0e192d] rounded-2xl max-w-lg w-full p-6 text-slate-100 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
@@ -147,9 +147,8 @@ export const StoreFooter: React.FC<StoreFooterProps> = ({
                   </p>
                 ) : (
                   <p>
-                    Direct merchant support email, business address, and phone details are pending
-                    final merchant configuration. You can check your verified payment and live
-                    shipment status anytime using your Order Reference and checkout email in the{' '}
+                    You can check your verified payment and live shipment status anytime using your
+                    Order Reference and checkout email in the{' '}
                     <strong className="text-white">Track Order</strong> portal.
                   </p>
                 )}

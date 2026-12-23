@@ -417,7 +417,7 @@ async function buildAuthoritativeOrderDraft(
   const productImage =
     rawCatalogImg && /^https:\/\//i.test(String(rawCatalogImg).trim())
       ? String(rawCatalogImg).trim()
-      : null;
+      : 'https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg';
   const variantId = resolvedVariant?.vid || null;
   const variantSku = resolvedVariant?.sku || TARGET_CJ_PRODUCT_SKU;
   const variantName =

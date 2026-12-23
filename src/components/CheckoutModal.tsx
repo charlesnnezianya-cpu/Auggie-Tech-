@@ -37,6 +37,12 @@ import {
   isPriceConfigured,
 } from '../lib/currency';
 import { safeFetchJson } from '../lib/safeFetch';
+import {
+  VERIFIED_LOCAL_FALLBACKS,
+  VERIFIED_PRODUCT_IMAGES,
+  handleProductImageError,
+  isValidImageUrl,
+} from '../data/productData';
 
 interface CheckoutModalProps {
   isOpen: boolean;
@@ -244,9 +250,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   );
 
   const productThumb =
-    activeVariant?.image ||
-    cjProduct?.images?.[0] ||
-    '/src/assets/images/cjyd_feature_main.jpg';
+    (isValidImageUrl(activeVariant?.image) ? activeVariant!.image : null) ||
+    (cjProduct?.images || []).find(isValidImageUrl) ||
+    VERIFIED_PRODUCT_IMAGES.main;
 
   const handleDestinationCountrySelect = (country: Country) => {
     setFormData((prev) => ({ ...prev, country: country.name }));
@@ -465,7 +471,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         onClick={handleClose}
       />
 
-      <div className="relative bg-[#0e192d] sm:border border-white/12 sm:rounded-2xl max-w-2xl w-full min-h-[100dvh] sm:min-h-0 px-5 py-6 sm:px-8 sm:py-7 shadow-2xl z-10 overflow-visible sm:my-auto">
+      <div className="relative bg-[#0e192d] sm:rounded-2xl max-w-2xl w-full min-h-[100dvh] sm:min-h-0 px-5 py-6 sm:px-8 sm:py-7 shadow-2xl z-10 overflow-visible sm:my-auto">
         {step === 'form' ? (
           <div>
             {/* Clean Modal Header */}
@@ -497,12 +503,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   src={productThumb}
                   alt={product.name}
                   referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const fallback = '/src/assets/images/cjyd_feature_main.jpg';
-                    if (e.currentTarget.getAttribute('src') !== fallback) {
-                      e.currentTarget.src = fallback;
-                    }
-                  }}
+                  onError={(e) => handleProductImageError(e, VERIFIED_LOCAL_FALLBACKS.main)}
                   className="w-16 h-16 object-contain rounded-lg bg-white p-1 shrink-0"
                 />
                 <div className="flex-1 min-w-0">
@@ -752,10 +753,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                             <label
                               key={opt.shippingOptionId}
                               onClick={() => setSelectedShippingIdx(originalIdx)}
-                              className={`flex items-start justify-between gap-3 px-3 py-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              className={`flex items-start justify-between gap-3 px-3 py-2.5 rounded-lg text-xs cursor-pointer transition-colors ${
                                 isSelected
-                                  ? 'bg-sky-500/12 border-sky-400/70 text-white'
-                                  : 'bg-white/[0.03] border-white/12 hover:border-white/25 text-slate-300'
+                                  ? 'bg-sky-500/15 ring-1 ring-sky-400/70 text-white'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.08] text-slate-300'
                               }`}
                             >
                               <div className="flex items-start gap-2.5 min-w-0">
@@ -978,7 +979,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     verifyPaymentOnBackend(paystackSession.reference, true);
                   }
                 }}
-                className="min-h-[42px] px-5 py-2.5 bg-white/[0.06] hover:bg-white/[0.1] border border-white/12 text-slate-200 font-medium text-xs rounded-lg disabled:opacity-50"
+                className="min-h-[42px] px-5 py-2.5 bg-white/[0.07] hover:bg-white/[0.12] text-slate-200 font-medium text-xs rounded-lg disabled:opacity-50"
               >
                 Back to details
               </button>
@@ -1052,7 +1053,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               <button
                 type="button"
                 onClick={handleClose}
-                className="min-h-[42px] px-6 py-2.5 bg-white/[0.06] hover:bg-white/[0.1] border border-white/12 text-white font-medium text-xs rounded-lg transition-colors"
+                className="min-h-[42px] px-6 py-2.5 bg-white/[0.07] hover:bg-white/[0.12] text-white font-medium text-xs rounded-lg transition-colors"
               >
                 Return to home
               </button>
