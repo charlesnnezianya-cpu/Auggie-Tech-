@@ -56,7 +56,7 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
   const unitNgnAmount = getNgnPaymentAmount(pricing);
   const discountPercent = computeDiscountPercent(unitDisplayUsd, unitOriginalUsd);
   const priceConfigured = unitDisplayUsd > 0;
-  const displayPrice = priceConfigured ? formatUsd(unitDisplayUsd) : 'Price pending';
+  const displayPrice = formatUsd(unitDisplayUsd);
   const originalPrice = formatUsd(unitOriginalUsd);
   const activeVariant = cjProduct?.variants?.[selectedVariantIdx] || cjProduct?.variants?.[0];
   const variantOutOfStock = Boolean(
@@ -95,12 +95,12 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
             {cjProduct?.description || product.description}
           </p>
 
-          {/* Clean Unboxed Price & Availability Row */}
+          {/* Clean Unboxed Price Row */}
           <div className="mt-6 flex flex-wrap items-baseline gap-x-4 gap-y-2">
             <span className="text-2xl sm:text-3xl font-bold text-white tabular-nums">
               {displayPrice}
             </span>
-            {priceConfigured && unitOriginalUsd > unitDisplayUsd && (
+            {unitOriginalUsd > unitDisplayUsd && (
               <span className="text-base text-slate-400 line-through tabular-nums">
                 {originalPrice}
               </span>
@@ -110,41 +110,17 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                 Save {discountPercent}%
               </span>
             )}
-            <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
-            {cjProduct && (
-              <span className="text-sm text-slate-300 tabular-nums">
-                {cjProduct.totalStock > 0
-                  ? `${cjProduct.totalStock.toLocaleString()} in stock`
-                  : 'Currently restocking'}
-              </span>
-            )}
-            <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
-            <span
-              className={`text-sm tabular-nums ${
-                unitNgnAmount > 0 ? 'text-sky-300' : 'text-amber-300'
-              }`}
-            >
-              {unitNgnAmount > 0
-                ? `Paystack: ${formatNgn(unitNgnAmount)} NGN`
-                : 'NGN checkout rate pending confirmation'}
-            </span>
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-4">
             <button
               type="button"
-              disabled={!priceConfigured || variantOutOfStock}
+              disabled={variantOutOfStock}
               onClick={onOrderNow}
               className="min-h-[44px] px-7 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg transition-all active:scale-[0.98] inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <span>
-                {variantOutOfStock
-                  ? 'Out of stock'
-                  : priceConfigured
-                    ? 'Order now'
-                    : 'Price pending'}
-              </span>
-              {priceConfigured && !variantOutOfStock && <ArrowRight className="w-4 h-4" />}
+              <span>{variantOutOfStock ? 'Out of stock' : 'Order now'}</span>
+              {!variantOutOfStock && <ArrowRight className="w-4 h-4" />}
             </button>
           </div>
         </header>
@@ -183,8 +159,8 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                     onClick={() => onSelectVariant(idx)}
                     className={`flex items-center gap-3 p-2.5 rounded-xl border text-left transition-colors ${
                       selected
-                        ? 'bg-sky-500/12 border-sky-400/70 text-white'
-                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 text-slate-200'
+                        ? 'bg-sky-500/15 border-sky-400 text-white'
+                        : 'bg-white/[0.03] border-transparent hover:border-white/20 text-slate-200'
                     }`}
                   >
                     {variant.image && (
@@ -202,11 +178,9 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
                     )}
                     <div className="min-w-0">
                       <p className="text-sm font-medium truncate">{variant.variantKey}</p>
-                      <p className="text-xs text-slate-400 tabular-nums">
-                        {variant.inStock
-                          ? `${variant.stock.toLocaleString()} in stock`
-                          : 'Out of stock'}
-                      </p>
+                      {!variant.inStock && (
+                        <p className="text-xs text-rose-300">Out of stock</p>
+                      )}
                     </div>
                   </button>
                 );
@@ -374,39 +348,29 @@ export const FeaturesPage: React.FC<FeaturesPageProps> = ({
             Ready to level up game night?
           </h2>
           <p className="text-slate-300 text-sm sm:text-base mb-5">
-            {priceConfigured
-              ? "Order the Auggie Tech Children's Laser Battle Gun & Projection Toy Set today."
-              : 'Selling price will appear once configured in the store admin dashboard.'}
+            Order the Auggie Tech Children&apos;s Laser Battle Gun &amp; Projection Toy Set today.
           </p>
-          {priceConfigured && (
-            <div className="flex items-baseline justify-center gap-3 mb-6">
-              <span className="text-3xl font-bold text-white tabular-nums">{displayPrice}</span>
-              {unitOriginalUsd > unitDisplayUsd && (
-                <span className="text-base text-slate-400 line-through tabular-nums">
-                  {originalPrice}
-                </span>
-              )}
-              {discountPercent > 0 && (
-                <span className="text-sm font-medium text-emerald-300 tabular-nums">
-                  {discountPercent}% off
-                </span>
-              )}
-            </div>
-          )}
+          <div className="flex items-baseline justify-center gap-3 mb-6">
+            <span className="text-3xl font-bold text-white tabular-nums">{displayPrice}</span>
+            {unitOriginalUsd > unitDisplayUsd && (
+              <span className="text-base text-slate-400 line-through tabular-nums">
+                {originalPrice}
+              </span>
+            )}
+            {discountPercent > 0 && (
+              <span className="text-sm font-medium text-emerald-300 tabular-nums">
+                Save {discountPercent}%
+              </span>
+            )}
+          </div>
           <button
             type="button"
-            disabled={!priceConfigured || variantOutOfStock}
+            disabled={variantOutOfStock}
             onClick={onOrderNow}
             className="w-full sm:w-auto min-h-[46px] px-9 py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span>
-              {variantOutOfStock
-                ? 'Out of stock'
-                : priceConfigured
-                  ? 'Order now'
-                  : 'Price pending'}
-            </span>
-            {priceConfigured && !variantOutOfStock && <ArrowRight className="w-4 h-4" />}
+            <span>{variantOutOfStock ? 'Out of stock' : 'Order now'}</span>
+            {!variantOutOfStock && <ArrowRight className="w-4 h-4" />}
           </button>
         </section>
       </div>

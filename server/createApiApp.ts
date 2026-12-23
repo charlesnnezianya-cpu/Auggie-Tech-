@@ -51,6 +51,11 @@ import {
   buildTrackingUrl,
   OrderLifecycleEvent,
 } from './emailService.js';
+import {
+  queueEmailTask,
+  getAutomationStats,
+  retryEmailTaskById,
+} from './automationEngine.js';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([
@@ -1254,6 +1259,48 @@ async function executeFinalizeVerifiedPaystackOrder(
         return { sent: false };
       });
       emailConfirmationSent = Boolean(emailRes?.sent);
+
+      const formattedTotalPaid = `${paidNgnFormatted} NGN`;
+      const formattedUnitPrice = orderToReturn.unit_price
+        ? `${orderToReturn.unit_price.toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
+        : formattedTotalPaid;
+      const formattedSubtotal = orderToReturn.unit_price
+        ? `${(orderToReturn.unit_price * orderToReturn.quantity).toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
+        : formattedTotalPaid;
+      const formattedShipping =
+        orderToReturn.shipping_cost > 0
+          ? `${orderToReturn.shipping_cost.toLocaleString('en-US')} ${orderToReturn.currency || 'NGN'}`
+          : 'Free';
+
+      await queueEmailTask('payment_confirmation', orderToReturn.email, orderToReturn.order_ref, {
+        customerName: orderToReturn.customer_name,
+        orderNumber: orderToReturn.order_ref,
+        orderRef: orderToReturn.order_ref,
+        productName: orderToReturn.product_name,
+        productImage: orderToReturn.product_image || null,
+        variantName: orderToReturn.variant_name || null,
+        quantity: orderToReturn.quantity,
+        unitPrice: formattedUnitPrice,
+        subtotal: formattedSubtotal,
+        shippingFee: formattedShipping,
+        amountPaid: formattedTotalPaid,
+        currency: orderToReturn.currency || 'NGN',
+        paymentStatus: 'Paid',
+        paymentReference: cleanRef,
+        address: orderToReturn.address,
+        city: orderToReturn.city,
+        country: orderToReturn.country,
+        items: [
+          {
+            productName: orderToReturn.product_name,
+            variantName: orderToReturn.variant_name || null,
+            productImage: orderToReturn.product_image || null,
+            quantity: orderToReturn.quantity,
+            unitPrice: formattedUnitPrice,
+            lineTotal: formattedTotalPaid,
+          },
+        ],
+      }).catch((err) => console.warn('[Automation Engine] Queue task warning:', err));
     }
 
     // Auto-dispatch verified Live Mode orders to CJdropshipping (keep Test Mode strictly blocked)
@@ -3036,6 +3083,25 @@ export function createApiApp(): Express {
       return res.json(report);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Failed running safe CJ verification.' });
+    }
+  });
+
+  app.get('/api/admin/automation/stats', requireAdmin, async (_req: Request, res: Response) => {
+    try {
+      const stats = await getAutomationStats();
+      return res.json(stats);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed fetching automation stats.' });
+    }
+  });
+
+  app.post('/api/admin/automation/tasks/:id/retry', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const taskId = String(req.params.id || '').trim();
+      const success = await retryEmailTaskById(taskId);
+      return res.json({ success, taskId });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed retrying email task.' });
     }
   });
 

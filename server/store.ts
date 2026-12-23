@@ -433,6 +433,9 @@ export async function checkSupabaseHealth(): Promise<{
     'store_settings',
     'payment_transactions',
     'admin_notifications',
+    'email_tasks',
+    'automation_logs',
+    'dev_mailbox',
   ];
   const missingTables: string[] = [];
   const pendingColumns: string[] = [];

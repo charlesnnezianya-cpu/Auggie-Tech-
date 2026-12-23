@@ -451,3 +451,198 @@ test('HTTP API routes enforce $89 USD, NGN confirmation guard, auth, webhooks, d
   });
   assert.equal(trackMiss.status, 404);
 });
+
+test('Local automation engine, email queue, templates, dev mailbox, and admin automation API routes', async () => {
+  const { renderEmailTemplate, queueEmailTask, getAutomationStats } = await import('../server/automationEngine.js');
+
+  // 1. Single-product order with real HTTPS image and exact template wording
+  const singleProductRender = renderEmailTemplate('order_confirmation', {
+    customerName: 'Ada Lovelace',
+    orderNumber: 'AUG-ORD-001',
+    orderRef: 'AUG-ORD-001',
+    productName: "Children's Laser Battle Gun & Projection Toy Set",
+    productImage: 'https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg',
+    variantName: 'Random Red And Blue Set-Color Box',
+    quantity: 1,
+    unitPrice: 120500,
+    subtotal: 120500,
+    shippingFee: 0,
+    amountPaid: '120,500',
+    currency: 'NGN',
+    paymentStatus: 'Paid',
+    paymentReference: 'payref_auto_single',
+    address: '14 Marina Road',
+    city: 'Lagos',
+    country: 'Nigeria',
+  });
+
+  // Verify exact subject line
+  assert.equal(singleProductRender.subject, 'Thank You for Your Order! — Auggie Tech');
+
+  // Verify exact body copy in HTML
+  assert.ok(singleProductRender.html.includes('Hello <strong>Ada Lovelace</strong>,'));
+  assert.ok(singleProductRender.html.includes('Thank you so much for choosing Auggie Tech!'));
+  assert.ok(singleProductRender.html.includes('We truly appreciate your patronage and are grateful for your trust in us.'));
+  assert.ok(singleProductRender.html.includes("Your order has been successfully received, and we're getting everything ready for you."));
+  assert.ok(singleProductRender.html.includes('Your order details and purchased products are displayed below.'));
+  assert.ok(singleProductRender.html.includes('WHAT HAPPENS NEXT?'));
+  assert.ok(singleProductRender.html.includes("Your order is expected to arrive within 7–14 days, subject to delivery location and logistics. We'll keep you informed as your order progresses."));
+
+  // Verify exact ORDER DETAILS list items
+  assert.ok(singleProductRender.html.includes('Order Number:</strong> AUG-ORD-001'));
+  assert.ok(singleProductRender.html.includes("Children&#039;s Laser Battle Gun &amp; Projection Toy Set"));
+  assert.ok(singleProductRender.html.includes('Quantity:</strong> 1'));
+  assert.ok(singleProductRender.html.includes('Amount Paid:</strong> <span style="color:#34d399; font-weight:bold;">120,500 NGN</span>'));
+
+  // Verify HTTPS image rendering & meaningful alt text
+  assert.ok(singleProductRender.html.includes('<img src="https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg"'));
+  assert.ok(singleProductRender.html.includes('alt="Children&#039;s Laser Battle Gun &amp; Projection Toy Set"'));
+
+  // Verify Plain-Text output matches exact wording
+  assert.ok(singleProductRender.text.includes('Subject: Thank You for Your Order! — Auggie Tech'));
+  assert.ok(singleProductRender.text.includes('Hello Ada Lovelace,'));
+  assert.ok(singleProductRender.text.includes('Thank you so much for choosing Auggie Tech!'));
+  assert.ok(singleProductRender.text.includes('Your order is expected to arrive within 7–14 days, subject to delivery location and logistics. We\'ll keep you informed as your order progresses.'));
+  assert.ok(singleProductRender.text.includes('- Order Number: AUG-ORD-001'));
+  assert.ok(singleProductRender.text.includes('- Quantity: 1'));
+  assert.ok(singleProductRender.text.includes('- Amount Paid: 120,500 NGN'));
+  assert.ok(singleProductRender.text.includes('Image: https://oss-cf.cjdropshipping.com/product/2026/12/08/10/f742a4bf-ce1d-4b76-afb6-2a685e846a6e.jpg'));
+  assert.ok(singleProductRender.text.includes('Warm regards,\nThe Auggie Tech Team.'));
+
+  // 2. Multiple products order with different images, line totals, and full order breakdown
+  const multiProductRender = renderEmailTemplate('payment_confirmation', {
+    customerName: 'Chidi Anagonye',
+    orderNumber: 'AUG-MULTI-99',
+    orderRef: 'AUG-MULTI-99',
+    currency: 'USD',
+    amountPaid: 198,
+    subtotal: 178,
+    shippingFee: 20,
+    discount: 0,
+    paymentStatus: 'Paid',
+    paymentReference: 'payref_multi_002',
+    address: '25 Victoria Island Ave',
+    city: 'Lagos',
+    country: 'Nigeria',
+    items: [
+      {
+        productName: "Children's Laser Battle Gun & Projection Toy Set",
+        variantName: 'Red/Blue Set with Case',
+        productImage: 'https://oss-cf.cjdropshipping.com/product/item1.jpg',
+        quantity: 2,
+        unitPrice: 89,
+        lineTotal: 178,
+      },
+      {
+        productName: 'Extra Interactive Laser Target Dome',
+        variantName: 'Compact White Edition',
+        productImage: 'https://oss-cf.cjdropshipping.com/product/target_dome.png',
+        quantity: 1,
+        unitPrice: 20,
+        lineTotal: 20,
+      },
+    ],
+  });
+
+  assert.equal(multiProductRender.subject, 'Thank You for Your Order! — Auggie Tech');
+  assert.ok(multiProductRender.html.includes('2 Products:'));
+  assert.ok(multiProductRender.html.includes('Quantity:</strong> 3'));
+  assert.ok(multiProductRender.html.includes('https://oss-cf.cjdropshipping.com/product/item1.jpg'));
+  assert.ok(multiProductRender.html.includes('https://oss-cf.cjdropshipping.com/product/target_dome.png'));
+  assert.ok(multiProductRender.html.includes('Subtotal:</td>'));
+  assert.ok(multiProductRender.html.includes('178.00 USD'));
+  assert.ok(multiProductRender.html.includes('Shipping Fee:</td>'));
+  assert.ok(multiProductRender.html.includes('20.00 USD'));
+  assert.ok(multiProductRender.html.includes('198.00 USD'));
+  assert.ok(multiProductRender.text.includes('Quantity: 3'));
+  assert.ok(multiProductRender.text.includes('Extra Interactive Laser Target Dome'));
+
+  // 3. Missing product image fallback handling (no fabricated external URLs or broken img tags)
+  const missingImageRender = renderEmailTemplate('order_confirmation', {
+    customerName: 'Kofi Mensah',
+    orderNumber: 'AUG-NOIMG-01',
+    productName: 'Auggie Smart Drone Companion',
+    productImage: null, // intentionally null/missing
+    quantity: 1,
+    amountPaid: '45,000 NGN',
+    currency: 'NGN',
+    items: [
+      {
+        productName: 'Auggie Smart Drone Companion',
+        productImage: undefined, // undefined image
+        quantity: 1,
+        unitPrice: '45,000 NGN',
+        lineTotal: '45,000 NGN',
+      },
+    ],
+  });
+
+  // Verify graceful fallback box without broken img tags or fabricated stock photo URLs
+  assert.ok(missingImageRender.html.includes('No Image'));
+  assert.ok(!missingImageRender.html.includes('unsplash.com'));
+  assert.ok(!missingImageRender.html.includes('placeholder.com'));
+  assert.ok(!missingImageRender.html.includes('<img src="undefined"'));
+  assert.ok(!missingImageRender.html.includes('<img src="null"'));
+  assert.ok(missingImageRender.text.includes('Image: [Image not available]'));
+
+  // 4. Order with completely missing product records handled gracefully
+  const blankRender = renderEmailTemplate('order_confirmation', {});
+  assert.equal(blankRender.subject, 'Thank You for Your Order! — Auggie Tech');
+  assert.ok(blankRender.html.includes('Hello <strong>Valued Customer</strong>,'));
+  assert.ok(blankRender.html.includes('7–14 days'));
+  assert.ok(blankRender.text.includes('The Auggie Tech Team.'));
+
+  // 5. Discount rendering in totals
+  const discountRender = renderEmailTemplate('order_confirmation', {
+    customerName: 'Ngozi Eze',
+    orderNumber: 'AUG-DISC-01',
+    amountPaid: 100000,
+    subtotal: 120000,
+    discount: 20000,
+    shippingFee: 0,
+    currency: 'NGN',
+  });
+  assert.ok(discountRender.html.includes('Discount:</td>'));
+  assert.ok(discountRender.html.includes('-20,000 NGN'));
+  assert.ok(discountRender.text.includes('- Discount: -20,000 NGN'));
+
+  // 6. Queue email task execution & dev mailbox storage
+  const task = await queueEmailTask('order_confirmation', 'ada@example.com', 'AUG-AUTO01', {
+    customerName: 'Ada Lovelace',
+    orderNumber: 'AUG-AUTO01',
+    orderRef: 'AUG-AUTO01',
+    productName: "Children's Laser Battle Gun & Projection Toy Set",
+    productImage: 'https://oss-cf.cjdropshipping.com/product/laser_gun.jpg',
+    quantity: 1,
+    amountPaid: '120,500 NGN',
+  });
+  assert.ok(task !== null);
+  assert.equal(task?.status, 'sent'); // processes immediately in zero-budget dev simulation mode
+  assert.equal(task?.subject, 'Thank You for Your Order! — Auggie Tech');
+
+  // 7. Duplicate email prevention check
+  const dupTask = await queueEmailTask('order_confirmation', 'ada@example.com', 'AUG-AUTO01', {
+    customerName: 'Ada Lovelace',
+    orderNumber: 'AUG-AUTO01',
+    orderRef: 'AUG-AUTO01',
+  });
+  assert.equal(dupTask, null);
+
+  // 8. Admin automation stats API route
+  const loginRes = await fetch(`${baseUrl}/api/admin/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+  });
+  const loginData: any = await loginRes.json();
+
+  const statsRes = await fetch(`${baseUrl}/api/admin/automation/stats`, {
+    headers: { Authorization: `Bearer ${loginData.token}` },
+  });
+  assert.equal(statsRes.status, 200);
+  const statsData: any = await statsRes.json();
+  assert.ok(typeof statsData.totalEvents === 'number');
+  assert.ok(Array.isArray(statsData.recentMailbox));
+  assert.equal(statsData.smtpConfigured, false); // No SMTP env vars in test environment -> dev mailbox simulation mode active
+});
+

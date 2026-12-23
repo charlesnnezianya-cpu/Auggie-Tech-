@@ -344,18 +344,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }
 
     if (exceedsVariantStock) {
-      setErrorMsg(
-        `Requested quantity (${quantity}) exceeds available stock (${activeVariant?.stock || 0}).`
-      );
+      setErrorMsg('Requested quantity exceeds available stock.');
       return;
     }
 
     if (!txPriceConfigured || txUnitPrice <= 0) {
-      setErrorMsg(
-        txCurrency === 'NGN'
-          ? 'The final NGN charge amount for this product is awaiting confirmation in the Admin Dashboard before checkout can be completed.'
-          : 'Product payment configuration has not been completed in the Admin Dashboard yet.'
-      );
+      setErrorMsg('Checkout is temporarily unavailable for this configuration. Please try again shortly or contact support.');
       return;
     }
 
@@ -521,9 +515,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
-                      {displayPriceConfigured ? formatUsd(unitDisplayUsd) : 'Pending'} each
+                      {formatUsd(unitDisplayUsd)} each
                     </span>
-                    {displayPriceConfigured && unitOriginalUsd > unitDisplayUsd && (
+                    {unitOriginalUsd > unitDisplayUsd && (
                       <span className="line-through tabular-nums text-slate-500">
                         {formatUsd(unitOriginalUsd)}
                       </span>
@@ -537,9 +531,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <div className="text-right shrink-0">
                   <span className="text-white font-bold text-base tabular-nums block">
-                    {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Pending'}
+                    {formatUsd(subtotalUsd)}
                   </span>
-                  {displayPriceConfigured && originalSubtotalUsd > subtotalUsd && (
+                  {originalSubtotalUsd > subtotalUsd && (
                     <span className="text-xs text-slate-400 line-through tabular-nums block">
                       {formatUsd(originalSubtotalUsd)}
                     </span>
@@ -564,8 +558,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   >
                     {cjProduct.variants.map((v, idx) => (
                       <option key={v.optionId} value={idx} className="bg-[#0e192d] text-white">
-                        {v.variantKey} (
-                        {v.inStock ? `${v.stock.toLocaleString()} in stock` : 'Out of stock'})
+                        {v.variantKey}{!v.inStock ? ' (Out of stock)' : ''}
                       </option>
                     ))}
                   </select>
@@ -811,19 +804,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-300" />
                   <span>
                     {variantOutOfStock
-                      ? 'This product option is currently out of stock. Select an in-stock option above.'
-                      : `Requested quantity (${quantity}) exceeds available stock (${activeVariant?.stock || 0}).`}
-                  </span>
-                </div>
-              )}
-
-              {!txPriceConfigured && (
-                <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 text-amber-200 text-xs leading-relaxed flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
-                  <span>
-                    {txCurrency === 'NGN'
-                      ? 'The final NGN payment amount for this product is pending store confirmation. Please confirm the fixed NGN charge in the Admin Dashboard to activate Paystack checkout.'
-                      : 'Product payment price has not been configured in the Admin Dashboard yet.'}
+                      ? 'This product option is currently out of stock. Please select another option.'
+                      : 'Requested quantity exceeds available stock.'}
                   </span>
                 </div>
               )}
@@ -836,7 +818,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       Subtotal ({quantity} item{quantity > 1 ? 's' : ''})
                     </dt>
                     <dd className="tabular-nums text-white">
-                      {displayPriceConfigured ? formatUsd(subtotalUsd) : 'Pending'}
+                      {formatUsd(subtotalUsd)}
                     </dd>
                   </div>
                   {displayPriceConfigured && savingsUsd > 0 && (
@@ -859,7 +841,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <dt className="text-sm font-semibold text-white">Total ({currency})</dt>
                     <dd className="text-right">
                       <span className="text-2xl font-bold text-white tabular-nums">
-                        {displayPriceConfigured ? formatUsd(displayTotalUsd) : 'Price pending'}
+                        {formatUsd(displayTotalUsd)}
                       </span>
                       {txPriceConfigured && txCurrency === 'NGN' && (
                         <span className="block text-xs font-medium text-sky-300 tabular-nums mt-0.5">
@@ -894,7 +876,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   ) : !displayPriceConfigured || !txPriceConfigured ? (
                     <>
                       <Lock className="w-4 h-4" />
-                      <span>Price pending</span>
+                      <span>Proceed to checkout</span>
                     </>
                   ) : (
                     <>

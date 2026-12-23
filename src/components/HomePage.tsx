@@ -187,7 +187,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       {/* Bottom Purchasing Strip — Clean, Flat, Translucent Navy */}
       <div className="relative z-20 pb-4 sm:pb-6 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full">
-        <div className="bg-[#0e192d]/88 backdrop-blur-md border border-white/12 rounded-2xl px-4 py-3.5 sm:px-6 sm:py-4 shadow-xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 w-full max-w-full">
+        <div className="bg-[#0e192d]/90 backdrop-blur-md rounded-2xl px-4 py-3.5 sm:px-6 sm:py-4 shadow-xl flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4 w-full max-w-full">
           {/* Price, Variant & Quantity */}
           <div className="flex flex-wrap items-center justify-between lg:justify-start gap-x-6 gap-y-3 min-w-0">
             <div className="shrink-0">
@@ -204,9 +204,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
               <div className="flex items-baseline gap-2.5">
                 <span className="text-2xl sm:text-[1.75rem] font-bold text-white tabular-nums tracking-tight">
-                  {priceConfigured ? formatUsd(totalDisplayUsd) : 'Price pending'}
+                  {formatUsd(totalDisplayUsd)}
                 </span>
-                {priceConfigured && totalOriginalUsd > totalDisplayUsd && (
+                {totalOriginalUsd > totalDisplayUsd && (
                   <span className="text-xs sm:text-sm text-slate-400 line-through tabular-nums">
                     {formatUsd(totalOriginalUsd)}
                   </span>
@@ -215,18 +215,18 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             {cjProduct && cjProduct.variants.length > 0 && (
-              <div className="flex flex-col min-w-0 flex-1 sm:flex-initial max-w-full lg:pl-6 lg:border-l lg:border-white/12">
+              <div className="flex flex-col min-w-0 flex-1 sm:flex-initial max-w-full lg:pl-6 lg:border-l lg:border-white/10">
                 <label
                   htmlFor="hero-variant-select"
                   className="text-xs text-slate-300 mb-1 truncate"
                 >
-                  Option {activeVariant?.inStock ? '· In stock' : '· Out of stock'}
+                  Option
                 </label>
                 <select
                   id="hero-variant-select"
                   value={selectedVariantIdx}
                   onChange={(e) => onSelectVariant(Number(e.target.value))}
-                  className="bg-white/[0.06] border border-white/15 hover:border-white/25 rounded-lg px-2.5 py-2 text-xs font-medium text-white focus:outline-none focus:border-sky-400 w-full sm:w-auto max-w-full truncate transition-colors"
+                  className="bg-white/[0.06] border border-white/10 hover:border-white/20 rounded-lg px-2.5 py-2 text-xs font-medium text-white focus:outline-none focus:border-sky-400 w-full sm:w-auto max-w-full truncate transition-colors"
                 >
                   {cjProduct.variants.map((v, idx) => (
                     <option key={v.optionId} value={idx} className="bg-[#0e192d] text-white">
@@ -237,9 +237,9 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-2 shrink-0 lg:pl-6 lg:border-l lg:border-white/12">
+            <div className="flex items-center gap-2 shrink-0 lg:pl-6 lg:border-l lg:border-white/10">
               <span className="text-xs text-slate-300">Qty</span>
-              <div className="flex items-center border border-white/15 rounded-lg bg-white/[0.04] overflow-hidden">
+              <div className="flex items-center rounded-lg bg-white/[0.06] overflow-hidden">
                 <button
                   type="button"
                   onClick={handleDecrease}
@@ -268,25 +268,17 @@ export const HomePage: React.FC<HomePageProps> = ({
           {/* Primary Action */}
           <button
             type="button"
-            disabled={!priceConfigured || variantOutOfStock}
+            disabled={variantOutOfStock}
             title={
               variantOutOfStock
                 ? 'Selected option is currently out of stock.'
-                : !priceConfigured
-                  ? 'Selling price has not been set in the store admin yet.'
-                  : undefined
+                : undefined
             }
             onClick={() => onOrderNow(quantity)}
             className="w-full lg:w-auto min-h-[44px] px-7 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm rounded-lg shadow-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-sky-300 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <span>
-              {variantOutOfStock
-                ? 'Out of stock'
-                : priceConfigured
-                  ? 'Order now'
-                  : 'Price pending'}
-            </span>
-            {priceConfigured && !variantOutOfStock && <ArrowRight className="w-4 h-4" />}
+            <span>{variantOutOfStock ? 'Out of stock' : 'Order now'}</span>
+            {!variantOutOfStock && <ArrowRight className="w-4 h-4" />}
           </button>
         </div>
       </div>

@@ -34,6 +34,14 @@ async function startServer() {
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.warn('[Auggie Tech Server] Handled unhandled rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Auggie Tech Server] Handled uncaught exception:', err);
+});
+
 startServer().catch((err) => {
   console.error('[Auggie Tech Server] Failed to start:', err);
 });
